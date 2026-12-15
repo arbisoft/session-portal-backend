@@ -114,9 +114,14 @@ class EventQuerySet(ProtectedQuerySet):
         """Load everything ``EventSerializer`` reads so serializing a row costs no extra queries"""
         return self.select_related("creator").prefetch_related(
             videos,
-            "tags",
-            "playlists",
-            Prefetch("eventpresenter_set", queryset=EventPresenter.objects.select_related("user")),
+            Prefetch("tags", queryset=Tag.objects.only("id", "name")),
+            Prefetch("playlists", queryset=Playlist.objects.only("id", "name")),
+            Prefetch(
+                "eventpresenter_set",
+                queryset=EventPresenter.objects.select_related("user").only(
+                    "id", "event_id", "user_id", "user__id", "user__first_name", "user__last_name", "user__email"
+                ),
+            ),
         )
 
 

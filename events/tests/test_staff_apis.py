@@ -161,7 +161,7 @@ class TestIncrementViewCountAPI:
         video_asset = VideoAssetFactory(event=EventFactory(slug='talk'), video_file='talk.mp4')
         VideoAssetFactory(event=EventFactory(slug='talk'))
 
-        with django_assert_num_queries(7):
+        with django_assert_num_queries(6):
             response = user_client.post(reverse('video-asset-increment-view', args=['talk']))
 
         assert response.status_code == status.HTTP_200_OK

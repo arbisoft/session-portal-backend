@@ -73,9 +73,6 @@ class EventFilter(django_filters.rest_framework.FilterSet):
             | Q(has_tag_match=True)
         )
 
-        if not filtered_queryset.exists():
-            return queryset.none()
-
         return filtered_queryset.order_by("-event_time")
 
     def filter_tag(self, queryset, _, value):

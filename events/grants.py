@@ -38,7 +38,7 @@ def issue(request, asset, purpose, selector, *, license_row=None):
     if license_row:
         end = min(now + timedelta(days=1), license_row.offline_valid_until)
     if family and family.expires_hard_at:
-        end = min(end, family.expires_hard_at, reviewer_deadline(request.user))
+        end = min(end, family.expires_hard_at, reviewer_deadline(request.user, request=request))
     if not family and request.auth:
         end = min(end, as_time(request.auth["exp"]))
     event = asset.event

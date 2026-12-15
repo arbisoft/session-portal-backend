@@ -319,7 +319,7 @@ def build_package(video_asset_id, media_version):
 def source_for(request, asset):
     """Offer progressive playback while the first viewer's package is being built."""
     family = getattr(request, "family", None)
-    if not family or family_error(family, timezone.now()):
+    if not family or family_error(family, timezone.now(), request=request):
         return None
     device = family.device
     version = request.headers.get("X-App-Version", device.app_version)

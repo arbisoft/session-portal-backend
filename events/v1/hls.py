@@ -16,7 +16,6 @@ from events.services.hls import MASTER, Status, enabled
 from events.v1.download_serializers import DownloadErrorSerializer
 from events.v1.playback import MediaView
 from users.errors import MobileError
-from users.models import UserDevice
 
 PLAYLIST = "application/vnd.apple.mpegurl"
 TYPES = {".mp4": "video/mp4", ".m4s": "video/iso.segment", ".vtt": "text/vtt"}
@@ -95,11 +94,15 @@ class HlsView(MediaView):
     def get(self, request, event_slug=None, **kwargs):
         """Use the BE-0 delivery path for bytes and rewrite playlists inside Django."""
         asset = request.granted_asset
-        family_id = request.auth["session"]
-        device = UserDevice.objects.filter(active_session_id=family_id).first() if family_id else None
+        family = getattr(asset, "grant_family", None)
+        device = family.device if family else None
         if not device or not asset.playable_on_mobile or not enabled(device):
             raise MobileError("not_found", 404)
-        job = HlsPackage.objects.filter(asset=asset, media_version=asset.media_version, status=Status.READY).first()
+        job = (
+            HlsPackage.objects.filter(asset=asset, media_version=asset.media_version, status=Status.READY)
+            .only("inventory")
+            .first()
+        )
         if not job:
             raise MobileError("not_found", 404)
         route = kwargs["object_name"]

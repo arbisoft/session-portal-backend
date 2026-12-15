@@ -78,12 +78,18 @@ class EventSerializer(serializers.ModelSerializer):
 
     thumbnails = serializers.SerializerMethodField()
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._thumbnail_paths = {}
+
     def paths(self, event):
         """Generate thumbnail links using the already-prefetched event."""
-        video = event.playable_video()
-        if video:
-            video.event = event
-        return thumbnail_paths(self.context.get("request"), video)
+        if event.pk not in self._thumbnail_paths:
+            video = event.playable_video()
+            if video:
+                video.event = event
+            self._thumbnail_paths[event.pk] = thumbnail_paths(self.context.get("request"), video)
+        return self._thumbnail_paths[event.pk]
 
     def get_thumbnails(self, event) -> dict[str, str]:
         """Expose absolute variant URLs after the protected media cutover."""

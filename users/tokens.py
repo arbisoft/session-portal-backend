@@ -107,21 +107,27 @@ def device_id(header):
         raise MobileError("token_invalid") from exc
 
 
-def reviewer_deadline(user):
+def reviewer_deadline(user, *, request=None):
     """Require current group membership and reject privileged accounts."""
+    if request is not None and hasattr(request, "reviewer_deadline"):
+        return request.reviewer_deadline
     if not user.is_active or user.is_staff or user.is_superuser or not user.groups.filter(name=REVIEWERS).exists():
-        return None
-    return getattr(getattr(user, "profile", None), "reviewer_expires_at", None)
+        deadline = None
+    else:
+        deadline = getattr(getattr(user, "profile", None), "reviewer_expires_at", None)
+    if request is not None:
+        request.reviewer_deadline = deadline
+    return deadline
 
 
-def family_error(family, now):
+def family_error(family, now, *, request=None):
     """Classify confirmed denials before ordinary sliding expiry."""
     if family.revoked_at:
         return "session_replaced" if family.revoke_reason == "replaced" else "token_revoked"
     if not family.user.is_active or (family.kind == "reviewer") != settings.REVIEW_ENVIRONMENT:
         return "account_inactive"
     if family.kind == "reviewer":
-        deadline = reviewer_deadline(family.user)
+        deadline = reviewer_deadline(family.user, request=request)
         if not deadline or deadline <= now or not family.expires_hard_at:
             return "session_expired_hard"
     if family.expires_hard_at and family.expires_hard_at <= now:
@@ -179,7 +185,7 @@ class MobileJWTAuthentication(WebJWTAuthentication):
             )
         except (DeviceSession.DoesNotExist, KeyError, TypeError, ValueError, AttributeError) as exc:
             raise MobileError("token_invalid") from exc
-        error = family_error(family, timezone.now())
+        error = family_error(family, timezone.now(), request=request)
         if error:
             raise MobileError(error)
         request.family = family

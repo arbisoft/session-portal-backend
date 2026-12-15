@@ -84,7 +84,8 @@ class EventsListView(SharedRead, ListAPIView):
 
     def get_queryset(self):
         client = client_for(self.request)
-        return cards(visible_events_for(self.request.user, client=client), client).order_by("-event_time", "-pk")
+        visible = visible_events_for(self.request.user, client=client, request=self.request)
+        return cards(visible, client).order_by("-event_time", "-pk")
 
     serializer_class = EventSerializer
     pagination_class = CustomPageNumberPagination
@@ -98,7 +99,11 @@ class VideoAssetDetailView(SharedRead, RetrieveAPIView):
 
     def get_object(self):
         event = resolve_event_by_slug(
-            self.kwargs["event_slug"], self.request.user, client=client_for(self.request), processing=True
+            self.kwargs["event_slug"],
+            self.request.user,
+            client=client_for(self.request),
+            processing=True,
+            request=self.request,
         )
         asset = event.playable_video()
         if asset:
@@ -210,8 +215,10 @@ class EventRecommendationsView(SharedRead, ListAPIView):
 
     def get_queryset(self):
         client = client_for(self.request)
-        event = resolve_event_by_slug(self.kwargs["event_slug"], self.request.user, client=client)
-        candidates = cards(visible_events_for(self.request.user, client=client), client)
+        event = resolve_event_by_slug(
+            self.kwargs["event_slug"], self.request.user, client=client, request=self.request
+        )
+        candidates = cards(visible_events_for(self.request.user, client=client, request=self.request), client)
         return get_similar_events(event, candidates)
 
     @extend_schema(responses=EventSerializer(many=True))
