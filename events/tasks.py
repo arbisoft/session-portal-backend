@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 
 import requests
 from celery import shared_task
+from PIL.Image import DecompressionBombError
 
 from django.conf import settings
 from django.core.files import File
@@ -17,7 +18,8 @@ from django.utils import timezone
 from events import renditions, thumbnails
 from events.media import TranscodeError, ingest_source
 from events.models import DownloadAttempt, TransferClaim, VideoAsset
-from events.services.eligibility import change_asset, clean_retired, finish_media_work, start_conversion
+from events.services import media_work
+from events.services.eligibility import change_asset, clean_retired, start_conversion
 from events.services.validation import reconcile
 from events.v1.uploads import cleanup_sessions, conversion_claim, finalize_session, release_idle_connection
 from users.models import DeviceSession
@@ -198,40 +200,54 @@ def fail_stale_uploads() -> int:
 
 MEDIA_TASK = {
     "acks_late": True, "reject_on_worker_lost": True,
-    "autoretry_for": (DatabaseError, OSError), "retry_backoff": 30, "retry_backoff_max": 300, "max_retries": 3,
+    "autoretry_for": (DatabaseError,), "retry_backoff": 30, "retry_backoff_max": 300, "max_retries": 3,
 }
 
 
+def run_media_work(asset: VideoAsset, kind: str, requested: str | None) -> None:
+    """Fence delayed deliveries and serialize attempts without a transaction around conversion."""
+    due = getattr(asset, f"{kind}_requested_at")
+    if not due or due > timezone.now() or (requested and due.isoformat() != requested):
+        return
+    field = asset.video_file if kind == "rendition" else asset.thumbnail
+    with conversion_claim(field.path, allow_unreadable=True) as claimed:
+        if not claimed or not media_work.start(asset, kind):
+            return
+        try:
+            if kind == "rendition":
+                success = renditions.generate(asset)
+            else:
+                thumbnails.generate(asset)
+                success = True
+        except (OSError, ValueError, TranscodeError, DecompressionBombError):
+            logger.exception("Media processing failed kind=%s asset=%s", kind, asset.pk)
+            success = False
+        media_work.finish(asset, kind, success)
+
+
 @shared_task(**MEDIA_TASK)
-def generate_renditions(video_asset_id: int, media_version: int) -> None:
+def generate_renditions(video_asset_id: int, media_version: int, requested: str | None = None) -> None:
     """Ignore delayed messages for superseded or uncertified sources."""
     asset = VideoAsset.objects.filter(
         pk=video_asset_id, media_version=media_version, status="READY", playable_on_mobile=True,
     ).first()
     if asset and asset.video_file:
-        renditions.generate(asset)
+        run_media_work(asset, "rendition", requested)
 
 
 @shared_task(**MEDIA_TASK)
-def generate_thumbnails(video_asset_id: int) -> None:
+def generate_thumbnails(video_asset_id: int, requested: str | None = None) -> None:
     """Generate all poster variants for the currently stored source."""
     asset = VideoAsset.objects.filter(pk=video_asset_id).first()
     if asset and asset.thumbnail:
-        thumbnails.generate(asset)
-        finish_media_work(asset, "thumbnail_requested_at")
+        run_media_work(asset, "thumbnail", requested)
 
 
 @shared_task
 def recover_media_work() -> None:
     """Recover missed dispatches, interrupted conversions and failed file cleanup."""
-    cutoff = timezone.now() - timedelta(hours=1)
-    pending = VideoAsset.objects.filter(rendition_requested_at__lte=cutoff, status="READY", playable_on_mobile=True)
-    for pk, version in pending.values_list("pk", "media_version").iterator():
-        generate_renditions.delay(pk, version)
-    posters = VideoAsset.objects.filter(thumbnail_requested_at__lte=cutoff, thumbnail__isnull=False)
-    posters = posters.exclude(thumbnail="")
-    for pk in posters.values_list("pk", flat=True).iterator():
-        generate_thumbnails.delay(pk)
+    for kind in ("rendition", "thumbnail"):
+        media_work.recover(kind)
     clean_retired()
 
 

@@ -84,7 +84,13 @@ erDiagram
         integer media_version
         boolean playable_on_mobile
         datetime rendition_requested_at
+        datetime rendition_dispatched_at
+        integer rendition_attempts
+        string rendition_status
         datetime thumbnail_requested_at
+        datetime thumbnail_dispatched_at
+        integer thumbnail_attempts
+        string thumbnail_status
         datetime created
         datetime modified
     }

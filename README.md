@@ -228,7 +228,7 @@ python manage.py backfill_renditions --batch 5 --sleep 60
 python manage.py backfill_thumbnails --batch 5 --sleep 60
 ```
 
-Renditions require certified READY sources and at least 30% free on the output volume. Monitor the queue, storage alerts, failed renditions and outstanding `rendition_requested_at` and `thumbnail_requested_at` timestamps. Beat retries outstanding work hourly. Original uses the certified source itself. Each lower resolution has a separate SHA-256 and size. Never expose any media volume as a public directory.
+Renditions require certified READY sources and at least 30% free on the output volume. Monitor the queue, storage alerts, failed renditions and outstanding `rendition_requested_at` and `thumbnail_requested_at` timestamps. Beat checks for missed dispatches hourly. Queued work is protected for the broker visibility timeout. Failed attempts become eligible after one hour and then two hours. On the third failure the worker clears the request, records FAILED in `rendition_status` or `thumbnail_status` and logs `Media work exhausted`. Alert on that message. Correct the source or storage problem and rerun the corresponding backfill to restart failed work. Original uses the certified source itself. Each lower resolution has a separate SHA-256 and size. Never expose any media volume as a public directory.
 
 Complete both poster and WebVTT backfills before the paired web cutover. Check signed WebP and JPEG responses at all three sizes. Enable `PROTECTED_MEDIA=1` and follow the [cutover procedure](docs/mobile/infra-changes.md) before removing temporary aliases. Review forces protection. Expect the default poster on a new upload until the media worker finishes generating all sizes.
 

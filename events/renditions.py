@@ -13,9 +13,8 @@ from django.utils import timezone
 
 from events.media import certified, inspect_conversion, inspect_or_fail
 from events.models import MediaRendition, VideoAsset
-from events.services.eligibility import finish_media_work
 from events.v1.transcoding import TranscodeError
-from events.v1.uploads import conversion_claim, release_idle_connection
+from events.v1.uploads import release_idle_connection
 
 logger = logging.getLogger("asp_api")
 TARGETS = {540: 1200, 720: 2500}
@@ -141,37 +140,42 @@ def build_variant(row: MediaRendition, info: dict) -> bool:
     return False
 
 
-def generate(asset: VideoAsset) -> None:
-    """Run only on the media queue. Low space leaves the durable request outstanding."""
+def targets(source: Path, info: dict) -> list[tuple]:
+    """Derive the exact ladder from the source height without decoding frames."""
+    height = info["height"]
+    labels = []
+    if height <= 1080:
+        labels.append(("original", height, round(source.stat().st_size * 8 / info["duration_seconds"] / 1000)))
+    labels.extend((f"{h}p", h, rate) for h, rate in TARGETS.items() if h <= height)
+    return labels
+
+
+def generate(asset: VideoAsset) -> bool:
+    """Skip the full decode for a completed ladder, including a repeated manual backfill."""
+    source = Path(asset.video_file.path)
+    rows = asset.renditions.filter(media_version=asset.media_version, kind="mp4")
+    ready = set(rows.filter(status="READY").values_list("label", flat=True))
+    if ready:
+        probe = inspect_or_fail(source)
+        if probe.get("height") and all(label in ready for label, *_ in targets(source, probe)):
+            return True
     root = Path(MediaRendition.file.field.storage.location)
     root.mkdir(parents=True, exist_ok=True)
     usage = shutil.disk_usage(root)
     if usage.free < 0.3 * usage.total:
         logger.error("Rendition storage below 30 percent free asset=%s", asset.pk)
-        return
-    source = Path(asset.video_file.path)
-    with conversion_claim(source) as claimed:
-        if not claimed or not current(asset).exists():
-            return
-        release_idle_connection()
-        info = inspect_or_fail(source, decode=True)
-        if not certified(info, asset.duration) or not info.get("height"):
-            asset.renditions.filter(
-                media_version=asset.media_version, kind="mp4", status="PROCESSING",
-            ).update(status="FAILED", modified=timezone.now())
-            logger.error("Uncertified rendition source asset=%s", asset.pk)
-            return
-        height = info["height"]
-        targets = []
-        if height <= 1080:
-            targets.append(
-                ("original", height, round(source.stat().st_size * 8 / info["duration_seconds"] / 1000))
-            )
-        targets.extend((f"{h}p", h, rate) for h, rate in TARGETS.items() if h <= height)
-        complete = True
-        for target in targets:
-            row = claim_variant(asset, *target)
-            if row and not build_variant(row, info):
-                complete = False
-        if complete:
-            finish_media_work(asset, "rendition_requested_at")
+        return False
+    release_idle_connection()
+    info = inspect_or_fail(source, decode=True)
+    if not certified(info, asset.duration) or not info.get("height"):
+        rows.filter(status="PROCESSING").update(status="FAILED", modified=timezone.now())
+        logger.error("Uncertified rendition source asset=%s", asset.pk)
+        return False
+    complete = True
+    for target in targets(source, info):
+        if target[0] in ready:
+            continue
+        row = claim_variant(asset, *target)
+        if not row or not build_variant(row, info):
+            complete = False
+    return complete

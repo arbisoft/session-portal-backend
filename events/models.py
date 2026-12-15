@@ -268,7 +268,13 @@ class VideoAsset(models.Model):
     media_version = models.PositiveIntegerField(default=1, editable=False)
     playable_on_mobile = models.BooleanField(default=False, editable=False)
     rendition_requested_at = models.DateTimeField(null=True, editable=False, db_index=True)
+    rendition_dispatched_at = models.DateTimeField(null=True, editable=False)
+    rendition_attempts = models.PositiveSmallIntegerField(default=0, editable=False)
+    rendition_status = models.CharField(max_length=12, null=True, editable=False)
     thumbnail_requested_at = models.DateTimeField(null=True, editable=False, db_index=True)
+    thumbnail_dispatched_at = models.DateTimeField(null=True, editable=False)
+    thumbnail_attempts = models.PositiveSmallIntegerField(default=0, editable=False)
+    thumbnail_status = models.CharField(max_length=12, null=True, editable=False)
     created = models.DateTimeField(auto_now_add=True)
     modified = models.DateTimeField(auto_now=True)
 

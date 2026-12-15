@@ -4,7 +4,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from events.models import VideoAsset
-from events.services.eligibility import request_media_work
+from events.services.media_work import request_media_work
 
 
 class MediaBackfill(BaseCommand):
@@ -34,4 +34,4 @@ class MediaBackfill(BaseCommand):
             with transaction.atomic():
                 asset = rows.select_for_update().filter(pk=pk).first()
                 if asset:
-                    request_media_work(asset, rendition=not self.poster, poster=self.poster)
+                    request_media_work(asset, "thumbnail" if self.poster else "rendition")

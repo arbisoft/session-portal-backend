@@ -4,7 +4,7 @@
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import pytest
 
@@ -18,7 +18,7 @@ from events.media import ingest_source
 from events.models import MediaRendition, VideoAsset
 from events.renditions import digest
 from events.services.eligibility import change_asset
-from events.tasks import generate_renditions, recover_media_work
+from events.tasks import generate_renditions, generate_thumbnails, recover_media_work
 from events.tests.test_transcoding import codecs, encode, needs_ffmpeg
 from events.tests.test_video_stream import attach_file
 from events.v1.transcoding import TranscodeError
@@ -58,7 +58,7 @@ def test_generate_and_retire(source, django_capture_on_commit_callbacks):
     with patch.object(generate_renditions, "delay") as send, django_capture_on_commit_callbacks(execute=True):
         asset = prepare(source)
         send.assert_not_called()
-    send.assert_called_once_with(asset.pk, asset.media_version)
+    send.assert_called_once_with(asset.pk, asset.media_version, ANY)
     generate_renditions(asset.pk, asset.media_version)
     rows = asset.renditions.all()
     assert set(rows.values_list("label", flat=True)) == {"540p", "720p", "original"}
@@ -67,9 +67,14 @@ def test_generate_and_retire(source, django_capture_on_commit_callbacks):
         assert row.status == "READY" and row.sha256 == digest(path) and row.size_bytes == path.stat().st_size
         assert codecs(path)["height"] == row.height
     assert not rows.get(label="original").file
-    with patch("events.renditions.digest") as hashing:
+    with patch("events.media.readable") as decode, patch("events.renditions.digest") as hashing:
         generate_renditions(asset.pk, asset.media_version)
+        call_command("backfill_renditions")
+        generate_renditions(asset.pk, asset.media_version)
+        decode.assert_not_called()
         hashing.assert_not_called()
+        asset.refresh_from_db()
+        assert asset.rendition_requested_at is None
     copy = Path(rows.get(label="720p").file.path)
     fields = ("pk", "file", "size_bytes", "sha256")
     expected = set(rows.values_list(*fields))
@@ -93,6 +98,7 @@ def test_recover_failed_and_stale(source):
         generate_renditions(asset.pk, asset.media_version)
     assert asset.renditions.get(status="FAILED").label == "540p"
     asset.renditions.filter(status="FAILED").update(status="PROCESSING")
+    VideoAsset.objects.filter(pk=asset.pk).update(rendition_requested_at=timezone.now())
     with conversion_claim(asset.video_file.path):
         generate_renditions(asset.pk, asset.media_version)
     assert asset.renditions.filter(status="PROCESSING").exists()
@@ -120,14 +126,17 @@ def test_low_disk_and_lost_dispatch(source, django_capture_on_commit_callbacks):
     VideoAsset.objects.filter(pk=asset.pk).update(rendition_requested_at=timezone.now() - timedelta(hours=2))
     with patch.object(generate_renditions, "delay") as send:
         recover_media_work()
-        send.assert_called_once_with(asset.pk, asset.media_version)
+        recover_media_work()
+        send.assert_called_once_with(asset.pk, asset.media_version, ANY)
 
 
 def test_backfill_order_and_posters(source, django_capture_on_commit_callbacks):
     """Historical sources are queued newest first and poster-only backfill skips missing images."""
     first = change_asset(source.pk, playable_on_mobile=True, thumbnail="first.png")
     second = change_asset(attach_file(VideoAssetFactory()).pk, playable_on_mobile=True)
+    VideoAsset.objects.update(rendition_requested_at=None, thumbnail_requested_at=None)
     with patch.object(generate_renditions, "delay") as send, django_capture_on_commit_callbacks(execute=True):
+        call_command("backfill_renditions", batch=1, sleep=0)
         call_command("backfill_renditions", batch=1, sleep=0)
     assert [args.args[0] for args in send.call_args_list] == [second.pk, first.pk]
     with (
@@ -135,7 +144,7 @@ def test_backfill_order_and_posters(source, django_capture_on_commit_callbacks):
         django_capture_on_commit_callbacks(execute=True),
     ):
         call_command("backfill_thumbnails")
-    posters.assert_called_once_with(first.pk)
+    posters.assert_called_once_with(first.pk, ANY)
 
 
 @pytest.mark.parametrize(
@@ -184,3 +193,69 @@ def test_replace_during_conversion(source):
     assert asset.renditions.get(status="RETIRED").label == "540p"
     assert asset.renditions.get(status="READY").media_version == asset.media_version + 1
     assert not list(Path(MediaRendition.file.field.storage.location).glob("*.mp4"))
+
+
+@pytest.mark.parametrize("kind", ["rendition", "thumbnail"])
+def test_failure_budget_and_manual_restart(source, kind):
+    """Permanent failures back off, alert once, and require an explicit operator retry."""
+    asset = change_asset(source.pk, playable_on_mobile=True, thumbnail="bad.jpg")
+    if kind == "thumbnail":
+        task, args = generate_thumbnails, (asset.pk,)
+        failure = patch("events.thumbnails.generate", side_effect=ValueError)
+    else:
+        task, args = generate_renditions, (asset.pk, asset.media_version)
+        failure = patch("events.renditions.inspect_or_fail", return_value={"compatible": False})
+    with failure as process, patch("events.services.media_work.logger") as alert:
+        for attempt in range(1, 4):
+            start = timezone.now()
+            task(*args)
+            task(*args)
+            asset.refresh_from_db()
+            assert process.call_count == getattr(asset, f"{kind}_attempts") == attempt
+            requested = getattr(asset, f"{kind}_requested_at")
+            if attempt < 3:
+                assert requested >= start + timedelta(hours=attempt)
+                VideoAsset.objects.filter(pk=asset.pk).update(**{f"{kind}_requested_at": start})
+        assert requested is None and getattr(asset, f"{kind}_status") == "FAILED"
+        alert.error.assert_called_once_with("Media work exhausted kind=%s asset=%s attempts=%s", kind, asset.pk, 3)
+        with patch.object(task, "delay") as send:
+            recover_media_work()
+            send.assert_not_called()
+        call_command(f"backfill_{kind}s")
+        asset.refresh_from_db()
+        assert getattr(asset, f"{kind}_attempts") == 0 and getattr(asset, f"{kind}_requested_at")
+
+
+@needs_ffmpeg
+def test_bad_variant_stops_after_three_attempts(source):
+    """Completed targets survive while the failed encode becomes terminal."""
+    asset = prepare(source, size="960x540")
+    with patch("events.renditions.encode_variant", side_effect=TranscodeError) as encode_copy:
+        for _ in range(3):
+            VideoAsset.objects.filter(pk=asset.pk).update(rendition_requested_at=timezone.now())
+            generate_renditions(asset.pk, asset.media_version)
+        generate_renditions(asset.pk, asset.media_version)
+        assert encode_copy.call_count == 3
+    asset.refresh_from_db()
+    assert asset.rendition_status == "FAILED" and asset.rendition_requested_at is None
+    assert asset.renditions.get(label="540p").status == "FAILED"
+    assert asset.renditions.get(label="original").status == "READY"
+
+
+def test_queue_lease_and_stale_delivery(source, django_capture_on_commit_callbacks):
+    """A queued backfill survives hourly sweeps and an old message cannot run a replacement."""
+    with patch.object(generate_renditions, "delay") as send, django_capture_on_commit_callbacks(execute=True):
+        asset = change_asset(source.pk, playable_on_mobile=True)
+    args = send.call_args.args
+    with patch.object(generate_renditions, "delay") as resend:
+        with patch("events.services.media_work.timezone.now", return_value=timezone.now() + timedelta(hours=4)):
+            recover_media_work()
+            resend.assert_not_called()
+        VideoAsset.objects.filter(pk=asset.pk).update(rendition_dispatched_at=timezone.now() - timedelta(days=2))
+        recover_media_work()
+        recover_media_work()
+        resend.assert_called_once_with(*args)
+    change_asset(asset.pk, captions_file="another.vtt")
+    with patch("events.renditions.inspect_or_fail") as probe:
+        generate_renditions(*args)
+        probe.assert_not_called()
