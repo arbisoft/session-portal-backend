@@ -217,7 +217,9 @@ class MobileAppConfig(models.Model):
         for minimum in self.flag_min_versions.values():
             version(minimum)
         if self.flags["hls"]:
-            raise ValidationError({"flags": "HLS is unavailable before 1.1."})
+            minimum = self.flag_min_versions.setdefault("hls", "1.1.0")
+            if tuple(map(int, minimum.split("."))) < (1, 1, 0):
+                raise ValidationError({"flag_min_versions": "HLS requires version 1.1.0 or later."})
 
 
 class Notification(models.Model):

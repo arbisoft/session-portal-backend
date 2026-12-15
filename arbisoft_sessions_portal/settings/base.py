@@ -214,6 +214,7 @@ CACHES = {
 
 CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "redis://redis:6379/0")
 CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", CELERY_BROKER_URL)
+CELERY_TASK_ROUTES = {"events.services.hls.generate_hls": {"queue": "media"}}
 CELERY_BEAT_SCHEDULE = {
     'fail-stale-uploads': {
         'task': 'events.tasks.fail_stale_uploads',
@@ -324,7 +325,7 @@ PUBLIC_API_ORIGIN = os.getenv('PUBLIC_API_ORIGIN', 'https://review-sessions.arbi
                               else 'https://sessions.arbisoft.com').rstrip('/')
 MOBILE_JWT_ISSUER = PUBLIC_API_ORIGIN
 # Grant objects implement receiver CORS without cookies, including real preflight requests.
-CORS_URLS_REGEX = r"^/(?!api/v1/events/videoasset/[^/]+/(?:stream|captions|thumbnail)/).*"
+CORS_URLS_REGEX = r"^/(?!api/v1/events/videoasset/[^/]+/(?:stream|captions|thumbnail|hls)/).*"
 GOOGLE_OAUTH_CLIENT_IDS = csv_setting('GOOGLE_OAUTH_CLIENT_IDS')
 ALLOWED_GOOGLE_HD = csv_setting('ALLOWED_GOOGLE_HD', 'arbisoft.com,edly.io')
 VPN_CIDRS = csv_setting('VPN_CIDRS')

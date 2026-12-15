@@ -1,0 +1,296 @@
+"""Reserve bounded work and atomically publish versioned CMAF packages."""
+
+import logging
+import os
+import shutil
+import subprocess
+import tempfile
+from datetime import timedelta
+from functools import partial
+from pathlib import Path
+
+import ffmpeg
+import webvtt
+from celery import shared_task
+
+from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
+
+from events.grants import issue, safe_name
+from events.models import HlsPackage, MediaRendition
+from events.v1.transcoding import plan_conversion
+from events.visibility import playable_assets
+from users.config import version_tuple
+from users.errors import MobileError
+from users.identity import advisory_lock
+from users.models import MobileAppConfig
+
+logger = logging.getLogger("asp_api")
+Status = MediaRendition.Status
+LADDER = {360: 800, 540: 1200, 720: 2500, 1080: 4500}
+MASTER = "hls/master.m3u8"
+
+
+def enabled(device=None, version=None):
+    """Use live release policy, including for receivers without app headers."""
+    flags = MobileAppConfig.objects.filter(flags__hls=True)
+    if not device:
+        return flags.exists()
+    config = flags.filter(platform=device.platform).first()
+    if not config:
+        return False
+    if version is None:
+        return True
+    try:
+        minimum = max((1, 1, 0), version_tuple(config.flag_min_versions.get("hls", "1.1.0")))
+        return version_tuple(version) >= minimum
+    except MobileError:
+        return False
+
+
+def available_space():
+    """Use the filesystem containing the actual media mount."""
+    usage = shutil.disk_usage(settings.MEDIA_ROOT)
+    return usage.free * 10 >= usage.total * 3
+
+
+def current_assets():
+    """Only certified recordings in this deployment can enter the encoder."""
+    return playable_assets("mobile").filter(
+        event__status="PUBLISHED", event__review_only=settings.REVIEW_ENVIRONMENT
+    )
+
+
+def dispatch(asset_id, version):
+    """A broker outage must not break MP4 playback or strand a reserved slot."""
+    try:
+        generate_hls.apply_async(args=[asset_id, version], queue="media")
+    except Exception:  # pylint: disable=broad-exception-caught
+        HlsPackage.objects.filter(asset_id=asset_id, media_version=version, status=Status.PENDING).update(
+            status=Status.FAILED
+        )
+        logger.exception("HLS dispatch failed asset=%s", asset_id)
+
+
+@transaction.atomic
+def enqueue(asset_id, version):
+    """Serialize admission across web processes and publication workers."""
+    if not enabled() or not current_assets().filter(pk=asset_id, media_version=version).exists():
+        return
+    Path(settings.MEDIA_ROOT).mkdir(parents=True, exist_ok=True)
+    if not available_space():
+        return
+    advisory_lock("hls", "queue")
+    active = HlsPackage.objects.filter(status__in=[Status.PENDING, Status.PROCESSING])
+    expiry = timezone.now() - timedelta(seconds=settings.VIDEO_TRANSCODE_TIMEOUT_SECONDS + 3600)
+    active.filter(updated_at__lt=expiry).update(status=Status.FAILED)
+    if active.count() >= 20:
+        return
+    package, created = HlsPackage.objects.select_for_update().get_or_create(
+        asset_id=asset_id, media_version=version, defaults={"status": Status.PENDING}
+    )
+    if not created:
+        if package.status != Status.FAILED:
+            return
+        package.status = Status.PENDING
+        package.save()
+    transaction.on_commit(partial(dispatch, asset_id, version))
+
+
+def published(event_id):
+    """Schedule a newly eligible event after attachment and certification commit."""
+    asset = current_assets().filter(event_id=event_id).first()
+    if asset:
+        enqueue(asset.pk, asset.media_version)
+
+
+def variant_args(plan, height, bitrate):
+    """Align closed GOP boundaries across all resolutions within a single ffmpeg pass."""
+    args = ["-map", f"0:{plan.video_index}"]
+    if plan.audio_index is not None:
+        args += ["-map", f"0:{plan.audio_index}", "-c:a", "aac", "-b:a", "128k", "-ac", "2"]
+    return args + [
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-pix_fmt",
+        "yuv420p",
+        "-vf",
+        f"scale=-2:{height}",
+        "-b:v",
+        f"{bitrate}k",
+        "-maxrate",
+        f"{bitrate}k",
+        "-bufsize",
+        f"{2 * bitrate}k",
+        "-force_key_frames",
+        "expr:gte(t,n_forced*6)",
+        "-sc_threshold",
+        "0",
+        "-flags",
+        "+cgop",
+        "-f",
+        "hls",
+        "-hls_time",
+        "6",
+        "-hls_segment_type",
+        "fmp4",
+        "-hls_playlist_type",
+        "vod",
+        "-hls_flags",
+        "independent_segments",
+        "-hls_fmp4_init_filename",
+        "init.mp4",
+        "-hls_segment_filename",
+        f"{height}/%d.m4s",
+        f"{height}/index.m3u8",
+    ]
+
+
+def check_variant(folder, duration):
+    """Admit only contiguous, nonempty segments referenced by a finished VOD playlist."""
+    lines = (folder / "index.m3u8").read_text(encoding="utf-8").splitlines()
+    segments = [line for line in lines if line and not line.startswith("#")]
+    seconds = sum(float(line.split(":")[1].split(",")[0]) for line in lines if line.startswith("#EXTINF:"))
+    if (
+        not segments
+        or lines[-1] != "#EXT-X-ENDLIST"
+        or '#EXT-X-MAP:URI="init.mp4"' not in lines
+        or segments != [f"{index}.m4s" for index in range(len(segments))]
+        or abs(seconds - duration) > max(0.5, duration * 0.0005)
+    ):
+        raise ValueError("Incomplete HLS package")
+    if not all((folder / name).stat().st_size for name in ["init.mp4", *segments]):
+        raise ValueError("Empty HLS object")
+    return len(segments)
+
+
+def subtitles(field, folder, duration):
+    """Include empty intervals and repeat cues spanning a six-second boundary."""
+    safe_name(field.storage, field.name)
+    track = webvtt.read(field.path, strict=True)
+    webvtt.segment(track, folder, seconds=6, mpegts=0, duration=duration)
+    playlist = folder / "prog_index.m3u8"
+    count = 0
+    for source in folder.glob("fileSequence*.webvtt"):
+        source.rename(source.with_suffix(".vtt"))
+        count += 1
+    data = playlist.read_text(encoding="utf-8").replace(".webvtt", ".vtt")
+    playlist.write_text(data, encoding="utf-8")
+    return count
+
+
+def package_files(asset, folder):
+    """Probe the selected streams, encode each output and construct the master manifest."""
+    field = asset.video_file
+    safe_name(field.storage, field.name)
+    metadata = ffmpeg.probe(field.path)
+    plan = plan_conversion(metadata)
+    video = next(item for item in metadata["streams"] if item["index"] == plan.video_index)
+    duration = float(metadata["format"]["duration"])
+    heights = [height for height in LADDER if height <= video["height"]]
+    if not heights:
+        return {}
+    command = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", field.path]
+    for height in heights:
+        (folder / str(height)).mkdir()
+        command.extend(variant_args(plan, height, LADDER[height]))
+    subprocess.run(
+        command, cwd=folder, check=True, capture_output=True, timeout=settings.VIDEO_TRANSCODE_TIMEOUT_SECONDS
+    )
+    inventory = {}
+    master = ["#EXTM3U", "#EXT-X-VERSION:7", "#EXT-X-INDEPENDENT-SEGMENTS"]
+    group = ""
+    if asset.captions_file and asset.captions_file.name.lower().endswith(".vtt"):
+        inventory["en"] = subtitles(asset.captions_file, folder / "sub", duration)
+        master.append(
+            '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="cc",NAME="English",LANGUAGE="en",'
+            'DEFAULT=NO,AUTOSELECT=YES,URI="sub/prog_index.m3u8"'
+        )
+        group = ',SUBTITLES="cc"'
+    for height in heights:
+        inventory[str(height)] = check_variant(folder / str(height), duration)
+        width = round(video["width"] * height / video["height"] / 2) * 2
+        bandwidth = (LADDER[height] + (128 if plan.audio_index is not None else 0)) * 1000
+        master.extend(
+            [f"#EXT-X-STREAM-INF:BANDWIDTH={bandwidth},RESOLUTION={width}x{height}{group}", f"{height}/index.m3u8"]
+        )
+    (folder / "master.m3u8").write_text("\n".join(master) + "\n", encoding="utf-8")
+    return inventory
+
+
+@transaction.atomic
+def settle(job, folder, inventory):
+    """Compare the worker lease and certified version before making the tree visible."""
+    current = (
+        current_assets()
+        .select_for_update(of=("self",))
+        .filter(pk=job.asset_id, media_version=job.media_version)
+        .first()
+    )
+    locked = (
+        HlsPackage.objects.select_for_update()
+        .filter(pk=job.pk, status=Status.PROCESSING, updated_at=job.updated_at)
+        .first()
+    )
+    if not locked:
+        return
+    locked.status = Status.RETIRED if current else Status.FAILED
+    if current and inventory:
+        target = folder.parent / str(job.media_version)
+        if target.exists():
+            # A crash between rename and DB commit leaves an unadvertised complete tree.
+            target.rename(folder / "orphan")
+            shutil.rmtree(folder / "orphan")
+        os.replace(folder, target)
+        locked.inventory = inventory
+        locked.status = Status.READY
+    locked.save()
+
+
+@shared_task(acks_late=True, reject_on_worker_lost=True)
+def generate_hls(video_asset_id, media_version):
+    """Claim once, then do all expensive I/O outside database locks."""
+    with transaction.atomic():
+        job = (
+            HlsPackage.objects.select_for_update()
+            .filter(asset_id=video_asset_id, media_version=media_version, status=Status.PENDING)
+            .first()
+        )
+        if not job:
+            return
+        job.status = Status.PROCESSING
+        job.save()
+    try:
+        asset = current_assets().filter(pk=video_asset_id, media_version=media_version).first()
+        if not asset or not enabled() or not available_space():
+            HlsPackage.objects.filter(pk=job.pk, updated_at=job.updated_at).update(status=Status.FAILED)
+            return
+        root = Path(settings.MEDIA_ROOT) / "hls" / str(asset.pk)
+        if root.resolve() != root:
+            raise ValueError("Unsafe HLS root")
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root) as work:
+            folder = Path(work)
+            inventory = package_files(asset, folder)
+            settle(job, folder, inventory)
+    except Exception:
+        HlsPackage.objects.filter(pk=job.pk, updated_at=job.updated_at).update(status=Status.FAILED)
+        raise
+
+
+def source_for(request, asset):
+    """Offer progressive playback while the first viewer's package is being built."""
+    family = getattr(request, "family", None)
+    device = family.device if family else None
+    version = request.headers.get("X-App-Version", device.app_version if device else "")
+    if not asset.playable_on_mobile or not enabled(device, version):
+        return None
+    ready = HlsPackage.objects.filter(asset=asset, media_version=asset.media_version, status=Status.READY)
+    if not ready.exists():
+        transaction.on_commit(partial(enqueue, asset.pk, asset.media_version), robust=True)
+        return None
+    path, expires = issue(request, asset, "hls", MASTER)
+    return {"type": "hls", "url": settings.PUBLIC_API_ORIGIN + path, "expires_at": expires}

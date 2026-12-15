@@ -9,6 +9,7 @@ from django.conf import settings
 from django.http import HttpResponse
 
 from events.grants import caption_url, issue, safe_name, verify
+from events.services.hls import source_for
 from events.services.progress import resume
 from events.v1.streaming import IgnoreClientContentNegotiation, stream_file_field, video_playback_type
 from events.visibility import authorize_grant, resolve_asset
@@ -55,7 +56,7 @@ class PlaybackView(APIView):
                 "media_version": asset.media_version,
                 "duration_s": asset.duration,
                 "view_count": asset.view_count,
-                "hls": None,
+                "hls": source_for(request, asset),
                 **resume(request, asset),
                 "stream": {
                     "type": "mp4",
@@ -127,6 +128,10 @@ class MediaView(APIView):
         grant = getattr(request, "granted_asset", None)
         asset = grant or resolve_asset(request, event_slug)
         field = self.file(asset, **kwargs)
+        return self.deliver(request, field, grant)
+
+    def deliver(self, request, field, grant):
+        """Send one storage object through the shared range and accelerator paths."""
         name = safe_name(field.storage, field.name)
         if settings.MEDIA_SERVE_MODE == "xaccel" and request.headers.get("X-Accel-Capable") == "1":
             root = "media_cors" if grant else "media"
@@ -136,13 +141,13 @@ class MediaView(APIView):
             response = stream_file_field(request, field)
         if self.purpose == "caption" and response.status_code in (200, 206):
             response["Content-Type"] = "text/vtt"
-        if grant:
-            response["Access-Control-Allow-Origin"] = "*"
-            response["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, Accept-Ranges"
         return response
 
     def finalize_response(self, *args, **kwargs):
         response = super().finalize_response(*args, **kwargs)
+        if getattr(self.request, "granted_asset", None):
+            response["Access-Control-Allow-Origin"] = "*"
+            response["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, Accept-Ranges"
         response["Cache-Control"] = "private, no-store"
         response["X-Content-Type-Options"] = "nosniff"
         return response

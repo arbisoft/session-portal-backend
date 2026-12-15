@@ -63,6 +63,15 @@ erDiagram
         datetime created_at
     }
 
+    VideoAsset ||--o{ HlsPackage : packages
+    HlsPackage {
+        bigint asset_id FK
+        int media_version
+        string status
+        json inventory
+        datetime updated_at
+    }
+
     auth_User {
         int id PK
         string username

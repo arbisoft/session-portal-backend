@@ -513,3 +513,16 @@ class ProgressMutationReceipt(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["user", "mutation_id"], name="uniq_progress_mutation")]
+
+
+class HlsPackage(models.Model):
+    """Reserve one worker slot per version and publish only a complete object inventory."""
+
+    asset = models.ForeignKey(VideoAsset, on_delete=models.CASCADE)
+    media_version = models.PositiveIntegerField()
+    status = models.CharField(max_length=12, choices=MediaRendition.Status.choices, db_index=True)
+    inventory = models.JSONField(default=dict)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["asset", "media_version"], name="uniq_hls_package")]

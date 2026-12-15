@@ -97,6 +97,7 @@ map $request_uri $route_id {
     ~^/api/v1/events/videoasset/[-A-Za-z0-9_]+/([?]|$) detail;
     ~^/api/v1/events/videoasset/[-A-Za-z0-9_]+/view/([?]|$) view;
     ~^/api/v1/events/videoasset/[-A-Za-z0-9_]+/playback/([?]|$) playback;
+    ~^/api/v1/events/videoasset/[-A-Za-z0-9_]+/hls/(master[.]m3u8|v/[0-9]+[.]m3u8|s/[0-9]+/(init[.]mp4|[0-9]+[.]m4s)|sub/en[.]m3u8|sub/en/[0-9]+[.]vtt)([?]|$) hls;
     ~^/api/v1/events/videoasset/[-A-Za-z0-9_]+/stream/([?]|$) stream;
     ~^/api/v1/events/videoasset/[-A-Za-z0-9_]+/captions/en[.]vtt([?]|$) caption;
     ~^/api/v1/events/videoasset/[-A-Za-z0-9_]+/thumbnail/(320|640|1280)[.](webp|jpg)([?]|$) thumbnail;
@@ -106,7 +107,7 @@ map "$request_method:$route_id" $review_ok {
     ~^GET:(config|profile|events|tags|playlists|recommendations|detail|playback|progress)$ 1;
     ~^POST:(review_login|refresh|logout|revoke|view|progress_batch)$ 1;
     ~^PUT:progress_update$ 1;
-    ~^(GET|HEAD|OPTIONS):(stream|caption|thumbnail)$ 1;
+    ~^(GET|HEAD|OPTIONS):(stream|caption|thumbnail|hls)$ 1;
 }
 map $request_uri $unsafe_path {
     default 0;
@@ -160,7 +161,7 @@ location ^~ /api/ {
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Accel-Capable "";
     proxy_pass http://asp_backend;
-    location ~ ^/api/v1/events/videoasset/[-A-Za-z0-9_]+/(stream/|captions/en[.]vtt|thumbnail/(320|640|1280)[.](webp|jpg))$ {
+    location ~ ^/api/v1/events/videoasset/[-A-Za-z0-9_]+/(stream/|hls/[^?]+|captions/en[.]vtt|thumbnail/(320|640|1280)[.](webp|jpg))$ {
         {% if asp_review %}
         if ($review_ok = 0) { return 404; }
         {% else %}
@@ -180,6 +181,7 @@ location ^~ /_protected/{{ location }}/ {
     internal;
     error_log /dev/null;
     alias {{ ASPB_HOST_MEDIA_ROOT }}/;
+    types { video/mp4 mp4; video/iso.segment m4s; text/vtt vtt; image/webp webp; image/jpeg jpg jpeg; image/png png; }
     disable_symlinks on;
     autoindex off;
     sendfile on;

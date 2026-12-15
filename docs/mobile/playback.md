@@ -9,3 +9,9 @@ Send the operation in BE-3.1 to PUT /api/v1/me/progress/{event_id}/. For POST /a
 ## Caption cutover
 
 Run `python manage.py convert_captions` on the migrated database and shared media volume before routing traffic to the new web workers. It retains SRT files, skips completed assets, reports failed IDs and exits nonzero on any failure. Correct the original or replace the attachment and rerun. Conversions change the media epoch, invalidating grants and offline rights. The first WebVTT file uses captions/{asset}/en.vtt. Replacements use a fresh subdirectory so an admitted request cannot read newer bytes. Complete the Phase 2b paired browser matrix in the infrastructure runbook before removing aliases.
+
+## Adaptive playback
+
+Enable hls only with a flag minimum of 1.1.0 or later. Registered mobile clients need a qualifying app version. Web playback may request the same signed master when enabled. The grant is checked against live policy and current access on every request. Keep nginx media routes and MIME types in sync with the infrastructure runbook. Run the media queue with concurrency one on the shared media mount.
+
+A publication queues only a newly eligible event. A first play can queue a historical recording or retry failed work. The MP4 remains available when generation is disabled, space falls below 30 percent, the 20-job queue is full or the source is smaller than 360p. No bulk generation is scheduled. HlsPackage tracks reservations and published segment counts. A later admission recovers abandoned slots after the transcode timeout plus one hour. Generated packages use MEDIA_ROOT/hls/{asset}/{version}. Confirm Cast track switching, seeking, expiry followed by renewal from a fresh master, and reconnection against the paired proxy before enabling the flag.

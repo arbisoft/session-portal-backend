@@ -4,6 +4,7 @@ import hmac
 import json
 import re
 from datetime import timedelta
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
@@ -58,13 +59,21 @@ def issue(request, asset, purpose, selector):
     return path, as_time(grant["exp"])
 
 
+@lru_cache(maxsize=512)
+def check_signature(key, message, signature):
+    """Cache only successful signatures. Changes to key material invalidate a hit."""
+    if not hmac.compare_digest(sign(key, message), signature):
+        raise ValueError
+
+
 def verify(token, purpose, selector):
     """Authenticate a grant and reject use for another media object."""
     try:
         kid, payload, signature = token.split(".")
         key = settings.MEDIA_GRANT_KEYS[kid]
-        if not hmac.compare_digest(sign(key, kid + "." + payload), signature):
+        if len(token) > 4096:
             raise ValueError
+        check_signature(key, kid + "." + payload, signature)
         grant = json.loads(base64.urlsafe_b64decode(payload + "==="))
         if (
             grant["purpose"] != purpose
