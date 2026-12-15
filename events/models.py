@@ -10,9 +10,12 @@ from django.contrib.auth import get_user_model
 from django.core.files.base import File
 from django.core.files.storage import FileSystemStorage
 from django.core.validators import FileExtensionValidator
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Prefetch
 from django.utils.translation import gettext_lazy as _
+
+from events.queries import ProtectedFieldMutationError, ProtectedQuerySet, VideoAssetQuerySet
+from events.slugs import claim_event_slug
 
 logger = logging.getLogger("asp_api")
 
@@ -28,7 +31,7 @@ def validate_new_caption_file(value) -> None:
     Field validators run again on every admin save, so a rule added after files were stored would otherwise block
     unrelated edits of rows that predate it.
     """
-    if getattr(value, '_committed', False):
+    if getattr(value, "_committed", False):
         return
     validate_caption_extension(value)
 
@@ -40,7 +43,7 @@ validate_video_extension = FileExtensionValidator(
 
 
 def validate_video_filename(name: str) -> None:
-    """ Apply ``validate_video_extension`` to a bare filename instead of an uploaded file """
+    """Apply ``validate_video_extension`` to a bare filename instead of an uploaded file"""
     validate_video_extension(File(None, name=name))
 
 
@@ -58,26 +61,24 @@ def unguessable_upload_name(_instance, filename: str) -> str:
     return f"{uuid.uuid4().hex}{os.path.splitext(filename)[1].lower()}"
 
 
-VIDEOS_DIR = 'videos'
-THUMBNAILS_DIR = 'thumbnails'
-CAPTIONS_DIR = 'captions'
+VIDEOS_DIR = "videos"
+THUMBNAILS_DIR = "thumbnails"
+CAPTIONS_DIR = "captions"
 PUBLIC_MEDIA_DIRS = (THUMBNAILS_DIR, CAPTIONS_DIR)
 video_storage = FileSystemStorage(
-    location=settings.MEDIA_ROOT / VIDEOS_DIR,
-    base_url=f'{settings.MEDIA_URL}{VIDEOS_DIR}/'
+    location=settings.MEDIA_ROOT / VIDEOS_DIR, base_url=f"{settings.MEDIA_URL}{VIDEOS_DIR}/"
 )
 thumbnail_storage = FileSystemStorage(
-    location=settings.MEDIA_ROOT / THUMBNAILS_DIR,
-    base_url=f'{settings.MEDIA_URL}{THUMBNAILS_DIR}/'
+    location=settings.MEDIA_ROOT / THUMBNAILS_DIR, base_url=f"{settings.MEDIA_URL}{THUMBNAILS_DIR}/"
 )
 captions_storage = FileSystemStorage(
-    location=settings.MEDIA_ROOT / CAPTIONS_DIR,
-    base_url=f'{settings.MEDIA_URL}{CAPTIONS_DIR}/'
+    location=settings.MEDIA_ROOT / CAPTIONS_DIR, base_url=f"{settings.MEDIA_URL}{CAPTIONS_DIR}/"
 )
 
 
 class Tag(models.Model):
-    """ Model to store tags for events """
+    """Model to store tags for events"""
+
     name = models.CharField(max_length=100, unique=True)
     description = models.TextField(blank=True)
     created = models.DateTimeField(auto_now_add=True)
@@ -88,7 +89,8 @@ class Tag(models.Model):
 
 
 class Playlist(models.Model):
-    """ Model to store playlists for events """
+    """Model to store playlists for events"""
+
     name = models.CharField(max_length=100, unique=True)
     description = models.TextField(blank=True)
     created = models.DateTimeField(auto_now_add=True)
@@ -98,70 +100,140 @@ class Playlist(models.Model):
         return self.name
 
 
-class EventQuerySet(models.QuerySet):
-    """ Queryset helpers for events """
+class EventQuerySet(ProtectedQuerySet):
+    """Queryset helpers for events"""
+
+    protected = frozenset(
+        {"slug", "status", "review_only", "visibility_version", "first_eligible_at", "publication_suppressed"}
+    )
 
     def with_card_data(self):
-        """ Load everything ``EventSerializer`` reads so serializing a row costs no extra queries """
-        return self.select_related('creator').prefetch_related(
-            'videos',
-            'tags',
-            'playlists',
-            Prefetch('eventpresenter_set', queryset=EventPresenter.objects.select_related('user')),
+        """Load everything ``EventSerializer`` reads so serializing a row costs no extra queries"""
+        return self.select_related("creator").prefetch_related(
+            "videos",
+            "tags",
+            "playlists",
+            Prefetch("eventpresenter_set", queryset=EventPresenter.objects.select_related("user")),
         )
 
 
 class Event(models.Model):
-    """ Model to store events """
+    """Model to store events"""
+
     class EventType(models.TextChoices):
-        """ Enum for event types """
+        """Enum for event types"""
+
         SESSION = "SESSION", _("Session")
 
     class EventStatus(models.TextChoices):
-        """ Enum for event status """
+        """Enum for event status"""
+
         DRAFT = "DRAFT", _("Draft")
         PUBLISHED = "PUBLISHED", _("Published")
         ARCHIVED = "ARCHIVED", _("Archived")
 
-    creator = models.ForeignKey(User, on_delete=models.DO_NOTHING, related_name='events')
+    creator = models.ForeignKey(User, on_delete=models.DO_NOTHING, related_name="events")
     title = models.CharField(max_length=255)
-    slug = models.SlugField(max_length=255, blank=True, null=True)
+    slug = models.SlugField(max_length=255, unique=True)
+    visibility_version = models.PositiveBigIntegerField(default=1, editable=False)
+    first_eligible_at = models.DateTimeField(null=True, blank=True, editable=False)
+    publication_suppressed = models.BooleanField(default=False, editable=False)
+    review_only = models.BooleanField(default=False)
     description = models.TextField()
     event_time = models.DateTimeField()
     event_type = models.CharField(max_length=20, choices=EventType.choices, default=EventType.SESSION)
     status = models.CharField(max_length=20, choices=EventStatus.choices, default=EventStatus.DRAFT)
     workstream_id = models.CharField(max_length=100, blank=True, null=True)
     is_featured = models.BooleanField(default=False)
-    tags = models.ManyToManyField(Tag, related_name='events', blank=True)
-    playlists = models.ManyToManyField(Playlist, related_name='events', blank=True)
-    presenters = models.ManyToManyField(User, through='EventPresenter', related_name='events_presented')
+    tags = models.ManyToManyField(Tag, related_name="events", blank=True)
+    playlists = models.ManyToManyField(Playlist, related_name="events", blank=True)
+    presenters = models.ManyToManyField(User, through="EventPresenter", related_name="events_presented")
     created = models.DateTimeField(auto_now_add=True)
     modified = models.DateTimeField(auto_now=True)
 
     objects = EventQuerySet.as_manager()
 
+    class Meta:
+        constraints = [models.CheckConstraint(condition=~models.Q(slug=""), name="event_slug_nonempty")]
+
+    @transaction.atomic
+    def save(self, *args, **kwargs):
+        if self._state.adding:
+            if self.pk is not None or self.slug:
+                raise ProtectedFieldMutationError("Event primary key and slug are allocated on creation")
+            claim = claim_event_slug(self.title)
+            self.slug = claim.slug
+            super().save(*args, **kwargs)
+            claim.event = self
+            claim.save(update_fields=["event"])
+            return
+        from events.services.eligibility import save_event
+
+        save_event(self, args, kwargs)
+
     def __str__(self):
         return self.title
 
-    def playable_video(self) -> 'VideoAsset | None':
+    def playable_video(self) -> "VideoAsset | None":
         """
         Lowest-pk video of the event that has a file, read from prefetched ``videos`` when available.
 
         Its SQL counterpart is ``events.v1.utils.event_videos``, which must be kept in step with it.
         """
-        videos = (video for video in self.videos.all() if video.video_file)
-        return min(videos, key=attrgetter('pk'), default=None)
+        videos = (video for video in self.videos.all() if video.video_file and video.status == "READY")
+        return min(videos, key=attrgetter("pk"), default=None)
+
+
+class EventSlugAlias(models.Model):
+    class Kind(models.TextChoices):
+        CANONICAL = "canonical"
+        ALIAS = "alias"
+        AMBIGUOUS = "ambiguous"
+        RESERVED = "reserved"
+
+    slug = models.SlugField(max_length=255, primary_key=True)
+    kind = models.CharField(max_length=10, choices=Kind.choices)
+    event = models.ForeignKey(Event, null=True, blank=True, on_delete=models.SET_NULL, related_name="slug_claims")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=~models.Q(slug=""), name="slug_claim_nonempty"),
+            models.CheckConstraint(
+                condition=~models.Q(kind__in=["ambiguous", "reserved"], event__isnull=False),
+                name="slug_claim_unowned_kinds",
+            ),
+        ]
+
+
+class PublicationCandidate(models.Model):
+    event = models.OneToOneField(Event, on_delete=models.CASCADE)
+    created_at = models.DateTimeField(auto_now_add=True)
+    processed_at = models.DateTimeField(null=True)
+
+
+class ViewReceipt(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    operation_id = models.UUIDField()
+    event_id = models.PositiveBigIntegerField()
+    view_count = models.PositiveIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user", "operation_id"], name="unique_view_operation")]
 
 
 class VideoAsset(models.Model):
-    """ Model to store video assets """
+    """Model to store video assets"""
+
     class VideoStatus(models.TextChoices):
-        """ Enum for video status """
+        """Enum for video status"""
+
         PROCESSING = "PROCESSING", _("Processing")
         READY = "READY", _("Ready")
         FAILED = "FAILED", _("Failed")
 
-    event = models.ForeignKey(Event, on_delete=models.DO_NOTHING, related_name='videos', null=True, blank=True)
+    event = models.ForeignKey(Event, on_delete=models.DO_NOTHING, related_name="videos", null=True, blank=True)
     title = models.CharField(max_length=255)
     video_file = models.FileField(
         storage=video_storage,
@@ -183,11 +255,15 @@ class VideoAsset(models.Model):
     )
     file_size = models.BigIntegerField(default=0)  # in bytes
     view_count = models.PositiveIntegerField(default=0)
+    objects = VideoAssetQuerySet.as_manager()
+    association_id = models.UUIDField(default=uuid.uuid4, editable=False)
+    media_version = models.PositiveIntegerField(default=1, editable=False)
+    playable_on_mobile = models.BooleanField(default=False, editable=False)
     created = models.DateTimeField(auto_now_add=True)
     modified = models.DateTimeField(auto_now=True)
 
     def save(self, *args, **kwargs):
-        """ Override save method to extract file size, duration and thumbnail """
+        """Override save method to extract file size, duration and thumbnail"""
         if self.video_file:
             super().save(*args, **kwargs)
             self.file_size = self.video_file.size
@@ -195,7 +271,7 @@ class VideoAsset(models.Model):
 
             try:
                 metadata = ffmpeg.probe(video_path)
-                duration = float(metadata['format'].get('duration', 0))
+                duration = float(metadata["format"].get("duration", 0))
                 self.duration = int(duration)  # Convert to seconds
 
                 if not self.thumbnail:
@@ -207,29 +283,28 @@ class VideoAsset(models.Model):
 
                     # Use ffmpeg to extract a frame as the thumbnail
                     (
-                        ffmpeg
-                        .input(video_path, ss=time_offset)
+                        ffmpeg.input(video_path, ss=time_offset)
                         .output(thumbnail_path, vframes=1)
                         .overwrite_output()
                         .run(quiet=True)
                     )
 
                     # Save the thumbnail to the model
-                    with open(thumbnail_path, 'rb') as thumb_file:
+                    with open(thumbnail_path, "rb") as thumb_file:
                         self.thumbnail.save(thumbnail_tmp_name, File(thumb_file), save=False)
 
                     # Clean up the temporary file
                     os.remove(thumbnail_path)
 
             except ffmpeg.Error as e:
-                logger.error("FFmpeg processing error: %s", e.stderr.decode() if hasattr(e, 'stderr') else e)
+                logger.error("FFmpeg processing error: %s", e.stderr.decode() if hasattr(e, "stderr") else e)
             except KeyError:
                 logger.error("Metadata does not contain 'duration'. Invalid file format.")
             except ValueError:
                 logger.error("Invalid duration value, unable to convert to float.")
 
             # Always UPDATE on the second save — never re-INSERT
-            super().save(update_fields=['file_size', 'duration', 'thumbnail'])
+            super().save(update_fields=["file_size", "duration", "thumbnail"])
         else:
             super().save(*args, **kwargs)
 
@@ -276,6 +351,13 @@ class VideoAsset(models.Model):
         return self.title
 
 
+class MediaAudit(models.Model):
+    asset = models.ForeignKey(VideoAsset, on_delete=models.CASCADE, related_name="audits")
+    created_at = models.DateTimeField(auto_now_add=True)
+    passed = models.BooleanField()
+    details = models.JSONField()
+
+
 class UploadSession(models.Model):
     """
     Durable state of one resumable video upload.
@@ -284,8 +366,10 @@ class UploadSession(models.Model):
     the only source of truth for resuming. Writers hold a row lock while appending, so ``offset`` never moves without
     matching bytes on disk, except to be lowered to the on-disk size after data loss.
     """
+
     class UploadStatus(models.TextChoices):
-        """ Enum for upload session status """
+        """Enum for upload session status"""
+
         UPLOADING = "UPLOADING", _("Uploading")
         FINALIZING = "FINALIZING", _("Finalizing")
         COMPLETED = "COMPLETED", _("Completed")
@@ -297,17 +381,17 @@ class UploadSession(models.Model):
     TERMINAL_STATUSES = (UploadStatus.COMPLETED, UploadStatus.FAILED, UploadStatus.CANCELLED, UploadStatus.EXPIRED)
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    owner = models.ForeignKey(User, on_delete=models.DO_NOTHING, related_name='upload_sessions')
-    client_key = models.CharField(max_length=64, blank=True, default='')
+    owner = models.ForeignKey(User, on_delete=models.DO_NOTHING, related_name="upload_sessions")
+    client_key = models.CharField(max_length=64, blank=True, default="")
     filename = models.CharField(max_length=255)
     file_size = models.BigIntegerField()
     offset = models.BigIntegerField(default=0)
-    checksum_sha256 = models.CharField(max_length=64, blank=True, default='')
+    checksum_sha256 = models.CharField(max_length=64, blank=True, default="")
     status = models.CharField(max_length=20, choices=UploadStatus.choices, default=UploadStatus.UPLOADING)
-    error_code = models.CharField(max_length=50, blank=True, default='')
+    error_code = models.CharField(max_length=50, blank=True, default="")
     # SET_NULL, not DO_NOTHING: VideoAsset is deletable in the admin and a DO_NOTHING FK would fail on the DB constraint
     video_asset = models.ForeignKey(
-        VideoAsset, on_delete=models.SET_NULL, related_name='upload_sessions', null=True, blank=True
+        VideoAsset, on_delete=models.SET_NULL, related_name="upload_sessions", null=True, blank=True
     )
     expires_at = models.DateTimeField()
     created = models.DateTimeField(auto_now_add=True)
@@ -315,19 +399,19 @@ class UploadSession(models.Model):
 
     class Meta:
         constraints = [
-            models.CheckConstraint(condition=models.Q(file_size__gt=0), name='upload_session_file_size_positive'),
+            models.CheckConstraint(condition=models.Q(file_size__gt=0), name="upload_session_file_size_positive"),
             models.CheckConstraint(
-                condition=models.Q(offset__gte=0, offset__lte=models.F('file_size')),
-                name='upload_session_offset_within_file',
+                condition=models.Q(offset__gte=0, offset__lte=models.F("file_size")),
+                name="upload_session_offset_within_file",
             ),
             models.UniqueConstraint(
-                fields=['owner', 'client_key'],
-                condition=~models.Q(client_key=''),
-                name='upload_session_unique_client_key',
+                fields=["owner", "client_key"],
+                condition=~models.Q(client_key=""),
+                name="upload_session_unique_client_key",
             ),
         ]
         indexes = [
-            models.Index(fields=['status', 'expires_at'], name='upload_session_status_exp_idx'),
+            models.Index(fields=["status", "expires_at"], name="upload_session_status_exp_idx"),
         ]
 
     def __str__(self):
@@ -335,12 +419,13 @@ class UploadSession(models.Model):
 
 
 class EventPresenter(models.Model):
-    """ Model to store presenters for an event """
+    """Model to store presenters for an event"""
+
     event = models.ForeignKey(Event, on_delete=models.DO_NOTHING)
     user = models.ForeignKey(User, on_delete=models.DO_NOTHING)
 
     class Meta:
-        unique_together = ('event', 'user')
+        unique_together = ("event", "user")
 
     def __str__(self):
         return f"{self.user.first_name} {self.user.last_name}"

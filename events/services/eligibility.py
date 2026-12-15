@@ -1,0 +1,83 @@
+"""Serialize eligibility changes and invalidate credentials before committing."""
+
+import uuid
+
+from django.db import models, transaction
+from django.utils import timezone
+
+from events.models import Event, PublicationCandidate, VideoAsset
+from events.queries import ProtectedFieldMutationError
+from events.slugs import writable
+
+
+def touch(event):
+    event.visibility_version += 1
+    if (
+        not event.first_eligible_at
+        and event.status == Event.EventStatus.PUBLISHED
+        and event.videos.filter(status="READY", playable_on_mobile=True)
+        .exclude(video_file="")
+        .exclude(video_file=None)
+        .exists()
+    ):
+        event.first_eligible_at = timezone.now()
+        if not event.publication_suppressed:
+            PublicationCandidate.objects.get_or_create(event=event)
+    models.Model.save(event, update_fields=["visibility_version", "first_eligible_at", "modified"])
+
+
+def save_event(event, args, kwargs):
+    old = Event.objects.select_for_update().get(pk=event.pk)
+    if old.slug != event.slug:
+        raise ProtectedFieldMutationError("Use rename_event to change a slug")
+    if old.title != event.title:
+        writable()
+    event.visibility_version = old.visibility_version
+    event.first_eligible_at = old.first_eligible_at
+    event.publication_suppressed = old.publication_suppressed
+    models.Model.save(event, *args, **kwargs)
+    if old.status != event.status or old.review_only != event.review_only:
+        event.refresh_from_db()
+        touch(event)
+
+
+@transaction.atomic
+def change_asset(pk, *, expected=None, **changes):
+    """Compare the source again after long conversions and lock both sides of a move."""
+    original = VideoAsset.objects.filter(pk=pk).values("event_id").first()
+    if not original:
+        return None
+    ids = {original["event_id"], changes.get("event_id")} - {None}
+    events = list(Event.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
+    asset = VideoAsset.objects.select_for_update().filter(pk=pk, **original, **(expected or {})).first()
+    if not asset:
+        return None
+    moved = "event_id" in changes and changes["event_id"] != asset.event_id
+    if moved:
+        asset.association_id = uuid.uuid4()
+        if changes["event_id"] is None:
+            asset.playable_on_mobile = False
+    if moved or "video_file" in changes or "captions_file" in changes:
+        asset.media_version += 1
+    if "video_file" in changes and "playable_on_mobile" not in changes:
+        asset.playable_on_mobile = False
+    for field, value in changes.items():
+        setattr(asset, field, value)
+    if asset.status != "READY" or not asset.video_file:
+        asset.playable_on_mobile = False
+    models.Model.save(
+        asset, update_fields={*changes, "modified", "association_id", "media_version", "playable_on_mobile"}
+    )
+    for event in events:
+        touch(event)
+    return asset
+
+
+@transaction.atomic
+def delete_assets(queryset):
+    ids = list(queryset.values_list("event_id", flat=True))
+    events = list(Event.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
+    result = models.QuerySet.delete(queryset)
+    for event in events:
+        touch(event)
+    return result

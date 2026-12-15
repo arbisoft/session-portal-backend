@@ -21,6 +21,7 @@ from events.models import (
     validate_video_extension,
     validate_video_filename,
 )
+from events.services.eligibility import change_asset
 from events.v1.streaming import video_playback_type
 from events.v1.uploads import clean_display_filename, confirmed_offset
 
@@ -219,8 +220,7 @@ class EventCreateSerializer(serializers.ModelSerializer):
         """
         Create the event and attach the video asset to it.
 
-        The asset row is locked and re-checked so concurrent requests cannot both claim it. It is attached with
-        update() because VideoAsset.save() would probe the video and regenerate its thumbnail again.
+        The eligibility service rechecks the locked asset and records first publication.
         """
         presenters = validated_data.pop('presenter_ids', [])
         playlists = validated_data.pop('playlists', [])
@@ -249,7 +249,8 @@ class EventCreateSerializer(serializers.ModelSerializer):
             [EventPresenter(event=event, user=user) for user in dict.fromkeys(presenters)]
         )
 
-        VideoAsset.objects.filter(pk=video_asset.pk).update(event=event)
+        if not change_asset(video_asset.pk, expected={'event__isnull':True, 'status':'READY'},event_id=event.pk):
+            raise serializers.ValidationError({'video_asset_id': VIDEO_ASSET_ASSIGNED_ERROR})
         if thumbnail:
             transaction.on_commit(partial(self.store_thumbnail, video_asset, thumbnail))
 

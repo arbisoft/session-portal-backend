@@ -5,6 +5,7 @@ from django.forms import Textarea, TextInput
 
 from events.forms import EventAdminForm, EventPresenterForm, VideoAssetForm
 from events.models import Event, EventPresenter, Playlist, Tag, UploadSession, VideoAsset
+from events.services.eligibility import change_asset
 from events.tasks import download_google_drive_video
 
 
@@ -71,7 +72,7 @@ class EventAdmin(admin.ModelAdmin):
     fieldsets = (
         (None, {
             'fields': ('creator', 'title', 'slug', 'description', 'event_time',
-                       'event_type', 'status', 'is_featured',
+                       'event_type', 'status', 'is_featured', 'review_only',
                        'tags', 'playlists', 'videoasset',)
         }),
     )
@@ -104,12 +105,10 @@ class EventAdmin(admin.ModelAdmin):
 
         # Handle assignment here after Event has a valid PK
         videoasset = form.cleaned_data.get("videoasset")
+        for previous in obj.videos.exclude(pk=getattr(videoasset,'pk',None)):
+            change_asset(previous.pk,event_id=None)
         if videoasset:
-            # Unlink any previous link first
-            VideoAsset.objects.filter(event=obj).exclude(id=videoasset.id).update(event=None)
-
-            videoasset.event = obj
-            videoasset.save(update_fields=["event"])
+            change_asset(videoasset.pk,event_id=obj.pk)
 
 
 admin.site.register(Event, EventAdmin)
