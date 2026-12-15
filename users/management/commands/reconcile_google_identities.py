@@ -36,16 +36,24 @@ class Command(BaseCommand):
                 self.stdout.write(f"Review {row.pk} user={row.user_id} {row.cause} {row.email} sub={row.sub}")
 
     def check_cutover(self):
-        """Include tokens issued before web login began recording last_login."""
+        """Use login timestamps and tokens for recency, and provider history for account origin."""
         cutoff = timezone.now() - timedelta(days=90)
         recent = OutstandingToken.objects.filter(created_at__gte=cutoff).values("user_id")
+        google_evidence = (
+            Q(pk__in=GoogleLinkReview.objects.values("user_id"))
+            | Q(username__regex=r"^[^@\s]+@[^@\s]+_[^@\s]+$")
+            | Q(username__regex=r"^google_[0-9a-f]{32}$")
+        )
         missing = User.objects.filter(
-            Q(last_login__gte=cutoff) | Q(pk__in=recent), is_active=True, google_identity__isnull=True
+            google_evidence,
+            Q(last_login__gte=cutoff) | Q(pk__in=recent),
+            is_active=True,
+            google_identity__isnull=True,
         )
         ids = list(missing.order_by("pk").values_list("pk", flat=True))
         if ids:
-            raise CommandError(f"Active users without Google bindings: {ids}")
-        self.stdout.write("All recently active users have Google bindings.")
+            raise CommandError(f"Active users with Google evidence but no binding: {ids}")
+        self.stdout.write("All recently active users with Google evidence have bindings.")
 
     @transaction.atomic
     def release(self, pk, operator, reason):

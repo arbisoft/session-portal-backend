@@ -10,7 +10,7 @@ Run on the staff service only. Import the restricted provider history with `pyth
 
 Run `python manage.py reconcile_google_identities` on a private console to inspect pending evidence. Verify the account, current email and Google subject independently before running `python manage.py reconcile_google_identities --release REVIEW_ID --operator OPERATOR_ID --reason TICKET_REFERENCE`. The decision and timestamp are stored with the evidence. Correct conflicting account ownership before retrying.
 
-Require `python manage.py reconcile_google_identities --check` to exit zero before staff cutover. Stop deployment on failure. It checks active accounts with a login or outstanding token issued in the last 90 days, including web tokens issued before login timestamps were recorded.
+Require `python manage.py reconcile_google_identities --check` to exit zero before staff cutover. Stop deployment on failure. The check covers active accounts with a login or outstanding token issued in the last 90 days and evidence of Google use. Evidence includes an imported link review or a generated username (legacy `email_subject` or current `google_` followed by 32 hexadecimal characters). A password login or token alone does not establish Google use. Import provider history first so that accounts with custom usernames are covered.
 
 ## Runtime
 

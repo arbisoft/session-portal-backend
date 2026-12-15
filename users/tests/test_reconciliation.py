@@ -86,3 +86,29 @@ def test_dormant_seed_does_not_block_web_or_allow_subject_transfer(tmp_path):
     with pytest.raises(CommandError, match="identity_conflict"):
         call_command(COMMAND, release=review.pk, operator="ops", reason="Old import")
     assert GoogleIdentity.objects.get().sub == "456"
+
+
+def test_cutover_ignores_activity_without_google_evidence():
+    """Neither a successful password login nor a token alone establishes Google history."""
+    user = User.objects.create_user(username="staff", email="staff@arbisoft.com", password="local-password")
+    response = APIClient().post(
+        "/api/v1/users/login/email", {"email": user.email, "password": "local-password"}, format="json"
+    )
+    assert response.status_code == 200 and response.data["refresh"]
+    user.refresh_from_db()
+    assert user.last_login
+    RefreshToken.for_user(User.objects.create_user(username="unclassified"))
+    call_command(COMMAND, "--check")
+
+    GoogleLinkReview.objects.create(user=user, email=user.email, sub="123", cause="unverified")
+    with pytest.raises(CommandError, match=rf"\[{user.pk}\]"):
+        call_command(COMMAND, "--check")
+
+
+@pytest.mark.parametrize("username", ["older@arbisoft.com_123", "google_" + "a" * 32])
+def test_cutover_requires_binding_for_google_username(username):
+    """Generated usernames survive address changes and predate some login timestamps."""
+    user = User.objects.create_user(username=username, email="current@arbisoft.com", password="local-password")
+    RefreshToken.for_user(user)
+    with pytest.raises(CommandError, match=rf"\[{user.pk}\]"):
+        call_command(COMMAND, "--check")
