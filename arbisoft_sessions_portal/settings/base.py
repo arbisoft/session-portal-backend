@@ -333,6 +333,8 @@ REST_FRAMEWORK['EXCEPTION_HANDLER'] = 'users.errors.api_error'
 TRUSTED_PROXY_IPS = csv_setting('TRUSTED_PROXY_IPS')
 REST_FRAMEWORK['DEFAULT_AUTHENTICATION_CLASSES'] = ['users.tokens.WebJWTAuthentication']
 MIDDLEWARE.insert(0, 'users.config.mobile_policy')
+# Source decode, transcode and output decode each have their own timeout.
+CELERY_BROKER_TRANSPORT_OPTIONS = {"visibility_timeout": 3 * VIDEO_TRANSCODE_TIMEOUT_SECONDS + 3600}
 CELERY_BEAT_SCHEDULE.update({
     'beat-heartbeat': {'task': 'users.tasks.beat_heartbeat', 'schedule': 60},
     'expire-stale-sessions': {'task': 'users.tasks.expire_stale_sessions', 'schedule': 86400},

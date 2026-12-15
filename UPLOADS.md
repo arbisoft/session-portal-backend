@@ -6,6 +6,8 @@ The older single-request upload is the same `POST /api/v1/events/videoassets/` w
 
 Admin uploads, multipart uploads and completed Drive downloads share the `media` queue. The worker acknowledges after processing, requests redelivery on worker loss and retries database or storage exceptions up to three times with backoff. A source file lock prevents concurrent conversions. Every hour, Celery beat schedules `fail_stale_uploads` to mark unclaimed `PROCESSING` assets as `FAILED` after `VIDEO_TRANSCODE_TIMEOUT_SECONDS` plus one hour from the first worker attempt (six hours by default). Retries keep that timestamp. A replacement starts with a fresh window. Queue wait, including a backfill backlog, never counts. Monitor queued uploads separately and re-dispatch any lost before the first worker attempt.
 
+Set the same `VIDEO_TRANSCODE_TIMEOUT_SECONDS` on every worker sharing the Redis broker. The broker visibility timeout covers three passes (source decode, conversion and output decode) plus one hour of grace, 16 hours by default. A lost worker connection can delay redelivery for that long.
+
 ## Protocol
 
 An application-managed offset protocol modelled on [tus](https://tus.io/protocols/resumable-upload) (`Upload-Offset`, `application/offset+octet-stream`, `Upload-Checksum`). It is **not** a conforming tus server: it has no `HEAD`/`OPTIONS` discovery and uses JSON responses. The stack has no object storage (files live on a shared media volume) and requests pass through the Next.js backend-for-frontend (BFF) proxy, so a small, explicit protocol was chosen over adding a tus dependency.

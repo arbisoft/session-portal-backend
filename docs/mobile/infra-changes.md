@@ -67,6 +67,8 @@ services:
     entrypoint: [celery, -A, arbisoft_sessions_portal, worker, -Q, push, -l, info]
 ```
 
+Set the same `VIDEO_TRANSCODE_TIMEOUT_SECONDS` on every worker sharing the Redis broker. The broker visibility timeout covers three passes (source decode, conversion and output decode) plus one hour of grace, 16 hours by default. A lost worker connection can delay redelivery for that long.
+
 Keep the default celery queue worker for the heartbeat, cleanup and ordinary jobs. Pre-create writable volume directories and verify the rendered environment inside each container. The VPN probe GET /api/v1/health/ checks Postgres, cache and broker. Alert on a 503 or beat=false for three minutes. Check one scheduler process and the expiry of the beat:heartbeat cache key. Do not provision APNs or FCM secrets on review.
 
 ## nginx
