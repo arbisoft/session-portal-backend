@@ -55,6 +55,7 @@ def put(client, asset, data, **changes):
 
 
 def web_client() -> APIClient:
+    """Use the same viewer without a device family."""
     web = APIClient()
     web.credentials(
         HTTP_AUTHORIZATION="Bearer " + str(RefreshToken.for_user(DeviceSession.objects.get().user).access_token)
@@ -256,6 +257,7 @@ def test_restart_contract(progress, platform):
 
 
 def test_empty_conflict(progress):
+    """A stale first write receives the empty canonical snapshot."""
     client, asset, data = progress
     reply = put(client, asset, data, base_revision=4)
     assert reply.status_code == 409 and reply.data["code"] == "revision_conflict"

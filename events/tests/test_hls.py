@@ -250,6 +250,7 @@ def test_backoff_and_workdir_cleanup(package, tmp_path):
 
 
 def test_no_package_to_retire(package):
+    """Replacing an unencoded recording requires no cleanup record."""
     _, asset = package
     change_asset(asset.pk, captions_file="new.vtt")
     prune_hls()

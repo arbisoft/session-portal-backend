@@ -271,6 +271,7 @@ def test_resolve_historical_deletion(account, deleted, django_capture_on_commit_
 
 @pytest.mark.parametrize("minimum", [0, -1])
 def test_explicit_minimum(settings, minimum):
+    """Quarantine an unconfigured tenant before the provider is contacted."""
     settings.DIRECTORY_MIN_POPULATION = minimum
     client = FakeDirectory([])
     with pytest.raises(Uncertain, match="configuration"):

@@ -95,6 +95,7 @@ def test_invalid_input(settings):
 
 
 def test_legacy_encoding():
+    """Retain Windows punctuation without relaxing timestamp checks."""
     source = SRT[3:].replace(b"First", b"\x93Caf\xe9\x94")
     assert "“Café”" in srt_to_vtt(BytesIO(source)).decode()
     with pytest.raises(ValidationError):
