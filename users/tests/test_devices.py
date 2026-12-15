@@ -42,7 +42,7 @@ def test_registration_versions_and_replay(mobile):
 
 
 @pytest.mark.parametrize("intervening", ["third", "return", "rebind"])
-def test_replayed_proof_never_refences(mobile, intervening):
+def test_proof_replay_cannot_refresh_assignment(mobile, intervening):
     """A replay after displacement or a round trip cannot capture the later assignment."""
     first, second, third = mobile(), mobile("two"), mobile("three")
     assert first.put().status_code == second.put().status_code == 200
@@ -128,3 +128,67 @@ def test_revoke_original_set_and_skip_replacement(mobile):
     assert caller.client.post(url, body, format="json").data["code"] == "idempotency_conflict"
     single = {"operation_id": uid(), "expected_session_id": other.sid}
     assert caller.client.post(other.url + "revoke/", single, format="json").data["revoked"] == [other.sid]
+
+
+def test_freshness_and_version_fences(mobile):
+    """Stale cross-user login requires proof and a changed confirmation version cannot be rebased."""
+    owner, caller = mobile(), mobile("two")
+    owner.put()
+    old = timezone.now() - timezone.timedelta(minutes=16)
+    DeviceSession.objects.filter(pk=caller.sid).update(last_attested_at=old, created=old)
+    before = ownership()
+    assert caller.put().data["code"] == "token_ownership_conflict"
+    assert ownership() == before
+    _, delayed = caller.confirm()
+    assert caller.put(caller.intent(None)).status_code == 200
+    assert caller.put(delayed).data["code"] == "token_ownership_conflict"
+    assert owner.device.push_token == "shared"
+    _, fresh = caller.confirm(12)
+    assert caller.put(fresh).status_code == 200
+    assert not owner.device.push_token
+
+
+def test_bad_registration_material(mobile):
+    """Malformed time zones, wrong provider, invalid points and missing proof targets fail before mutation."""
+    phone = mobile()
+    for invalid in [
+        {"timezone": "../x"},
+        {"push_provider": "fcm"},
+        {"preview_kid": "k"},
+        {"preview_kid": "k", "preview_pubkey": "A" * 87},
+        {"push_token": "bad/token"},
+    ]:
+        assert phone.put(phone.intent(**invalid)).status_code == 400
+    assert phone.put(phone.intent(None, recovery_id=uid())).data["code"] == "token_ownership_conflict"
+    assert not PushTokenOwnership.objects.exists()
+
+
+def test_rollback_during_recovery(mobile, monkeypatch):
+    """A failed final receipt insertion rolls back displacement, proof consumption and both marker changes."""
+    first, second = mobile(), mobile()
+    first.put()
+    second.put()
+    _, intent = first.confirm()
+    before = ownership(), first.family.push_recovery
+
+    def fail(**_kwargs):
+        raise RuntimeError("simulated database failure")
+
+    monkeypatch.setattr("users.devices.DeviceRegistrationReceipt.objects.create", fail)
+    with pytest.raises(RuntimeError):
+        first.put(intent)
+    assert (ownership(), first.family.push_recovery) == before
+    assert second.device.push_token == "shared" and first.device.push_token is None
+
+
+def test_expired_confirmation(mobile):
+    """The 15-minute deadline is independent of the current owner's counters."""
+    first, second = mobile(), mobile()
+    first.put()
+    second.put()
+    _, intent = first.confirm()
+    saved = first.family.push_recovery
+    saved["expires_at"] = (timezone.now() - timezone.timedelta(seconds=1)).isoformat()
+    DeviceSession.objects.filter(pk=first.sid).update(push_recovery=saved)
+    assert first.put(intent).data["code"] == "token_ownership_conflict"
+    assert second.device.push_token == "shared"

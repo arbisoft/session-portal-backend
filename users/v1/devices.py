@@ -42,6 +42,21 @@ class Snapshot(serializers.Serializer):
     apns_environment = serializers.CharField()
 
 
+class RegistrationConflict(ErrorSerializer):
+    """Ordinary revision conflicts include the latest caller snapshot."""
+
+    device_id = serializers.UUIDField(required=False)
+    session_id = serializers.UUIDField(required=False)
+    token_generation = serializers.IntegerField(required=False)
+    registration_revision = serializers.IntegerField(required=False)
+    push_provider = serializers.CharField(required=False)
+    has_push_token = serializers.BooleanField(required=False)
+    notifications_enabled = serializers.BooleanField(required=False)
+    timezone = serializers.CharField(required=False)
+    local_unread = serializers.IntegerField(required=False)
+    apns_environment = serializers.CharField(required=False)
+
+
 class Withdrawal(serializers.Serializer):
     """Require a known generation before clearing the caller's token."""
 
@@ -87,10 +102,21 @@ class Registration(Withdrawal):
         provider = attrs["push_provider"]
         token = attrs.get("push_token")
         key, kid = attrs.get("preview_pubkey"), attrs.get("preview_kid")
-        if settings.REVIEW_ENVIRONMENT and any((provider, token, key, kid, attrs["apns_environment"])):
+        if settings.REVIEW_ENVIRONMENT and any(
+            self.initial_data.get(field) is not None
+            for field in (
+                "push_provider",
+                "push_token",
+                "preview_pubkey",
+                "preview_kid",
+                "recovery_id",
+                "push_recovery",
+                "apns_environment",
+            )
+        ):
             raise serializers.ValidationError("Push is disabled on review")
         expected = "apns" if family.device.platform == "ios" else "fcm"
-        if (provider or token or family.device.push_token) and provider != expected:
+        if (provider or token) and provider != expected:
             raise serializers.ValidationError("Provider does not match platform")
         if (provider == "apns") != bool(attrs["apns_environment"]):
             raise serializers.ValidationError("Invalid APNs environment")
@@ -159,7 +185,7 @@ class Register(CallerDevice):
         """Fetch the latest version pair for an ordinary rebase."""
         return Response(devices.snapshot(request.family.device))
 
-    @extend_schema(responses={200: Snapshot, 409: ErrorSerializer})
+    @extend_schema(responses={200: Snapshot, 409: RegistrationConflict})
     def put(self, request, **kwargs):
         """Commit or replay one immutable registration operation."""
         return Response(devices.register(request.family, self.validated(request)))
@@ -170,7 +196,7 @@ class Withdraw(CallerDevice):
 
     serializer_class = Withdrawal
 
-    @extend_schema(request=Withdrawal, responses={204: None, 409: ErrorSerializer})
+    @extend_schema(request=Withdrawal, responses={204: None, 409: RegistrationConflict})
     def delete(self, request, **kwargs):
         """Withdraw only a matching generation."""
         devices.withdraw(request.family, self.validated(request))
