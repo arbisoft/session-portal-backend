@@ -54,6 +54,18 @@ def readable(path):
     return result.returncode == 0
 
 
+def stream_seconds(stream: dict) -> float:
+    """Matroska often exposes duration only as an HH:MM:SS.fraction tag."""
+    try:
+        return float(stream["duration"])
+    except (KeyError, TypeError, ValueError):
+        try:
+            hours, minutes, seconds = stream.get("tags", {})["DURATION"].split(":")
+            return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+        except (KeyError, ValueError):
+            return 0.0
+
+
 def inspect_media(path, *, decode=False):
     """Check codecs and MP4 layout, optionally decoding the entire source for an audit."""
     metadata = ffmpeg.probe(str(path))
@@ -61,7 +73,7 @@ def inspect_media(path, *, decode=False):
     video = next(s for s in metadata["streams"] if s["index"] == plan.video_index)
     audio = next((s for s in metadata["streams"] if s["index"] == plan.audio_index), {})
     info = metadata["format"]
-    seconds = float(info["duration"])
+    seconds = max(stream_seconds(video), stream_seconds(audio)) or float(info["duration"])
     details = {
         "codec": video.get("codec_name"),
         "pix_fmt": video.get("pix_fmt"),

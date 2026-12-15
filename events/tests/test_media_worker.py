@@ -238,3 +238,26 @@ def test_sweep_settles_unreadable_source(settings, error):
         assert fail_stale_uploads() == 1
     asset.refresh_from_db()
     assert asset.status == "FAILED"
+
+
+@needs_ffmpeg
+@pytest.mark.django_db
+def test_conversion_ignores_trailing_subtitle(media_storage):
+    """A subtitle ending at eight seconds must not extend the five seconds of selected media."""
+    folder = media_storage / "video_file"
+    folder.mkdir()
+    source = folder / "subtitled.mkv"
+    subtitle = media_storage / "cue.srt"
+    subtitle.write_text("1\n00:00:04,000 --> 00:00:08,000\nLast line\n", encoding="utf-8")
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=25:duration=5",
+         "-f", "lavfi", "-i", "sine=frequency=440:duration=5", "-i", str(subtitle),
+         "-c:v", "mpeg4", "-c:a", "pcm_s16le", "-c:s", "srt", str(source)],
+        check=True,
+    )
+    assert probe_duration(source) == 8
+    asset = VideoAssetFactory(video_file=source.name, status="PROCESSING")
+    normalise_upload(asset.pk)
+    asset.refresh_from_db()
+    assert asset.status == "READY" and asset.duration == 5
+    assert audit(asset, dry_run=True)[0]
