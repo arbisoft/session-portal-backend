@@ -172,3 +172,30 @@ def test_simultaneous_first_write(progress):
 
     assert sorted(race(submit, submit)) == [200, 409]
     assert WatchProgress.objects.get().revision == ProgressMutationReceipt.objects.count() == 1
+
+
+def test_hidden_and_wrong_device(progress):
+    """Access is checked even on exact retries. Wrong or revoked installations cannot read or write."""
+    client, asset, data = progress
+    assert put(client, asset, data).status_code == 200
+    event = asset.event
+    event.status = "ARCHIVED"
+    event.save()
+    assert put(client, asset, data).status_code == 404
+    assert client.get(ROOT).data["count"] == 0
+    wrong = APIClient()
+    headers = dict(client._credentials)  # pylint: disable=protected-access
+    wrong.credentials(**{**headers, "HTTP_X_DEVICE_ID": str(uuid.uuid4())})
+    assert wrong.get(ROOT).status_code == 401
+    DeviceSession.objects.update(revoked_at=timezone.now())
+    assert put(client, asset, data).status_code == client.get(ROOT).status_code == 401
+    assert client.post(ROOT + "batch/", {"items": []}, format="json").status_code == 401
+
+
+def test_last_thirty_seconds(progress):
+    """The remaining-time threshold can win before the 95 percent threshold."""
+    client, asset, data = progress
+    asset = change_asset(asset.pk, duration=300)
+    reply = put(client, asset, data, duration_s=300, position_s=270, completed=True)
+    assert reply.status_code == 200 and reply.data["completed"]
+    assert client.get(ROOT).data["count"] == 0

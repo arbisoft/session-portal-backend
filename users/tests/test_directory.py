@@ -75,7 +75,7 @@ def account(monkeypatch):
         media_version=1,
         validated_visibility_version=1,
         transfer_id=uuid.uuid4(),
-        offline_valid_until=timezone.now() + timedelta(days=30),
+        offline_valid_until=timezone.now() + timedelta(days=7),
     )
     return family.user
 

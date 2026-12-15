@@ -1,6 +1,6 @@
 """PO-6 routes for web and mobile."""
 
-from drf_spectacular.utils import OpenApiTypes, extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -15,7 +15,6 @@ from users.tokens import MobileJWTAuthentication
 class Mutation(serializers.Serializer):
     """Bound numeric inputs to their database domains."""
 
-    event_id = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
     asset_id = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
     media_version = serializers.IntegerField(min_value=1, max_value=2**31 - 1)
     position_s = serializers.IntegerField(min_value=0, max_value=2**31 - 1)
@@ -29,6 +28,48 @@ class Mutation(serializers.Serializer):
     restart = serializers.BooleanField()
 
 
+class OutboxMutation(Mutation):
+    """Batch items carry the event ID in the payload."""
+
+    event_id = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
+
+
+class SavedPosition(serializers.Serializer):
+    """Server-authoritative snapshot shared by writes and reads."""
+
+    event_id = serializers.IntegerField()
+    asset_id = serializers.IntegerField()
+    media_version = serializers.IntegerField()
+    position_s = serializers.IntegerField()
+    duration_s = serializers.IntegerField()
+    revision = serializers.IntegerField()
+    completed = serializers.BooleanField()
+    origin_platform = serializers.CharField()
+    server_received_at = serializers.DateTimeField()
+    mutation_id = serializers.UUIDField(required=False)
+
+
+class ContinueItem(SavedPosition):
+    """Include the same visible event card as the catalog."""
+
+    event = EventSerializer()
+
+
+class ProgressPage(serializers.Serializer):
+    """Use catalog pagination for continue watching."""
+
+    count = serializers.IntegerField()
+    next = serializers.URLField(allow_null=True)
+    previous = serializers.URLField(allow_null=True)
+    results = ContinueItem(many=True)
+
+
+class BatchReply(serializers.Serializer):
+    """Each item is a saved position or an operation-specific error, plus its status."""
+
+    results = serializers.ListField(child=serializers.DictField())
+
+
 class Batch(serializers.Serializer):
     """Validate the envelope independently of each item."""
 
@@ -37,7 +78,7 @@ class Batch(serializers.Serializer):
 
 def write(request, item):
     """Validate each immutable operation before taking row locks."""
-    serializer = Mutation(data=item)
+    serializer = OutboxMutation(data=item)
     family = getattr(request, "family", None)
     platform = family.device.platform if family else "web"
     if (
@@ -71,7 +112,7 @@ class ProgressUpdate(ProgressView):
 
     http_method_names = ["put"]
 
-    @extend_schema(request=Mutation, responses=OpenApiTypes.OBJECT)
+    @extend_schema(request=Mutation, responses=SavedPosition)
     def put(self, request, event_id):
         """Use the route as the authoritative event identifier."""
         if not isinstance(request.data, dict) or "event_id" in request.data:
@@ -84,7 +125,7 @@ class ProgressBatch(ProgressView):
 
     http_method_names = ["post"]
 
-    @extend_schema(request=Batch, responses=OpenApiTypes.OBJECT)
+    @extend_schema(request=Batch, responses=BatchReply)
     def post(self, request):
         """Return per-item status and the same body as the single-operation endpoint."""
         batch = Batch(data=request.data)
@@ -111,7 +152,10 @@ class ProgressList(ProgressView):
 
     http_method_names = ["get"]
 
-    @extend_schema(responses=OpenApiTypes.OBJECT)
+    @extend_schema(
+        parameters=[OpenApiParameter("status", str, enum=["in_progress"]), OpenApiParameter("page", int)],
+        responses=ProgressPage,
+    )
     def get(self, request):
         """Reuse the catalog card representation and pagination contract."""
         if request.query_params.get("status", "in_progress") != "in_progress":

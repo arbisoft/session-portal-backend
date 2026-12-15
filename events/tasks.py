@@ -17,6 +17,7 @@ from django.utils import timezone
 from events.media import TranscodeError, ingest_source
 from events.models import ProgressMutationReceipt, VideoAsset, WatchProgress, WatchProgressSession
 from events.services.eligibility import change_asset, start_conversion
+from events.services.hls import build_package
 from events.v1.uploads import cleanup_sessions, conversion_claim, finalize_session, release_idle_connection
 
 logger = logging.getLogger("asp_api")
@@ -200,3 +201,9 @@ def prune_progress_receipts():
     cutoff = now - timedelta(days=365)
     WatchProgressSession.objects.filter(updated_at__lt=cutoff).delete()
     WatchProgress.objects.filter(server_received_at__lt=cutoff).delete()
+
+
+@shared_task(acks_late=True, reject_on_worker_lost=True)
+def generate_hls(video_asset_id, media_version):
+    """Package a previously admitted version on the media queue."""
+    build_package(video_asset_id, media_version)

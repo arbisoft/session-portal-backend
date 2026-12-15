@@ -11,7 +11,6 @@ from pathlib import Path
 
 import ffmpeg
 import webvtt
-from celery import shared_task
 
 from django.conf import settings
 from django.db import transaction
@@ -64,6 +63,8 @@ def current_assets():
 
 def dispatch(asset_id, version):
     """A broker outage must not break MP4 playback or strand a reserved slot."""
+    from events.tasks import generate_hls  # pylint: disable=import-outside-toplevel,cyclic-import
+
     try:
         generate_hls.apply_async(args=[asset_id, version], queue="media")
     except Exception:  # pylint: disable=broad-exception-caught
@@ -189,8 +190,10 @@ def package_files(asset, folder):
     metadata = ffmpeg.probe(field.path)
     plan = plan_conversion(metadata)
     video = next(item for item in metadata["streams"] if item["index"] == plan.video_index)
-    duration = float(metadata["format"]["duration"])
+    duration = float(video.get("duration") or metadata["format"]["duration"])
     heights = [height for height in LADDER if height <= video["height"]]
+    if abs(duration - asset.duration) >= 1:
+        raise ValueError("Source duration changed")
     if not heights:
         return {}
     command = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", field.path]
@@ -250,8 +253,7 @@ def settle(job, folder, inventory):
     locked.save()
 
 
-@shared_task(acks_late=True, reject_on_worker_lost=True)
-def generate_hls(video_asset_id, media_version):
+def build_package(video_asset_id, media_version):
     """Claim once, then do all expensive I/O outside database locks."""
     with transaction.atomic():
         job = (

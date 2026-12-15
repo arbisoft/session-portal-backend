@@ -2,6 +2,7 @@
 
 # pylint: disable=redefined-outer-name,unused-import
 import re
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -14,7 +15,8 @@ from django.utils import timezone
 
 from events.models import HlsPackage, VideoAsset
 from events.services.eligibility import change_asset
-from events.services.hls import Status, enqueue, generate_hls, published
+from events.services.hls import Status, enqueue, published
+from events.tasks import generate_hls
 from events.tests.test_mobile import OBJECT, catalog
 from events.tests.test_transcoding import encode, needs_ffmpeg
 from events.tests.test_video_stream import body
@@ -74,6 +76,12 @@ def test_real_package(package, tmp_path, django_capture_on_commit_callbacks):
     assert client.get(url).status_code == receiver.get(url + "&dt=x").status_code == 401
     assert receiver.get(url.replace("hls/master.m3u8", "stream/")).status_code == 401
     segment = inspect_links(receiver, url, asset)
+    future = timezone.now() + timedelta(hours=3)
+    with patch("events.grants.timezone.now", return_value=future):
+        assert receiver.get(segment).data["code"] == "stream_token_expired"
+    MobileAppConfig.objects.update(flags=default_flags())
+    assert receiver.get(segment).status_code == 404
+    MobileAppConfig.objects.update(flags={**default_flags(), "hls": True})
     DeviceSession.objects.update(revoked_at=timezone.now())
     assert receiver.get(segment).status_code == 401
 

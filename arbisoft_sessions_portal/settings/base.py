@@ -215,7 +215,7 @@ CACHES = {
 
 CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "redis://redis:6379/0")
 CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", CELERY_BROKER_URL)
-CELERY_TASK_ROUTES = {"events.services.hls.generate_hls": {"queue": "media"}}
+CELERY_TASK_ROUTES = {"events.tasks.generate_hls": {"queue": "media"}}
 CELERY_BEAT_SCHEDULE = {
     'fail-stale-uploads': {
         'task': 'events.tasks.fail_stale_uploads',
