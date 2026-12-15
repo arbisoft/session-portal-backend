@@ -34,3 +34,6 @@ class DisableMigrations:
 
 MIGRATION_MODULES = DisableMigrations()
 SECRET_KEY = 'test_secret_key_not_for_production'
+from cryptography.fernet import Fernet
+MOBILE_REPLAY_KEY = Fernet.generate_key()
+MEDIA_GRANT_KEYS = {'test': Fernet.generate_key().decode()}

@@ -1,1 +1,175 @@
-# Create your models here.
+import uuid
+
+from django.contrib.auth import get_user_model
+from django.core.validators import RegexValidator
+from django.db import models
+from django.db.models import Q
+
+User = get_user_model()
+PLATFORMS = [("ios", "iOS"), ("android", "Android")]
+REVIEWERS = "content-scoped-reviewers"
+
+
+class UserProfile(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="profile")
+    avatar_url = models.URLField(max_length=2048, blank=True)
+    reviewer_expires_at = models.DateTimeField(null=True, blank=True)
+
+
+class GoogleIdentity(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="google_identity")
+    iss = models.CharField(max_length=64)
+    sub = models.CharField(max_length=255)
+    email_at_link = models.EmailField()
+    linked_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["iss", "sub"], name="uniq_google_subject")]
+
+
+class UserDevice(models.Model):
+    device_id = models.UUIDField(primary_key=True)
+    installation_secret_hash = models.CharField(max_length=64)
+    push_eviction_seq = models.PositiveBigIntegerField(default=0)
+    platform = models.CharField(max_length=10, choices=PLATFORMS)
+    model = models.CharField(max_length=64, blank=True)
+    os_version = models.CharField(max_length=32, blank=True)
+    app_version = models.CharField(max_length=32, blank=True)
+    locale = models.CharField(max_length=16, blank=True)
+    timezone = models.CharField(max_length=64, blank=True)
+    active_session = models.ForeignKey(
+        "DeviceSession", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    last_login_seq = models.BigIntegerField(default=0)
+    last_login_attempt_id = models.UUIDField(null=True, blank=True)
+    push_provider = models.CharField(max_length=8, blank=True, choices=[("apns", "APNs"), ("fcm", "FCM")])
+    push_token = models.CharField(max_length=512, null=True, blank=True, unique=True)
+    token_generation = models.PositiveIntegerField(default=0)
+    registration_revision = models.PositiveIntegerField(default=0)
+    apns_environment = models.CharField(max_length=10, blank=True)
+    notifications_enabled = models.BooleanField(default=False)
+    local_unread = models.PositiveIntegerField(default=0)
+    created = models.DateTimeField(auto_now_add=True)
+    last_seen_at = models.DateTimeField(auto_now=True)
+
+
+class DeviceSession(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4)
+    device = models.ForeignKey(UserDevice, on_delete=models.CASCADE, related_name="sessions")
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="device_sessions")
+    kind = models.CharField(max_length=10, default="google")
+    current_jti = models.CharField(max_length=64)
+    previous_jti = models.CharField(max_length=64, blank=True)
+    previous_grace_until = models.DateTimeField(null=True)
+    revoke_credential_hash = models.CharField(max_length=64)
+    last_attested_at = models.DateTimeField()
+    refresh_expires_at = models.DateTimeField()
+    push_recovery = models.JSONField(null=True)
+    preview_kid = models.CharField(max_length=16, blank=True)
+    preview_pubkey = models.BinaryField(null=True)
+    expires_hard_at = models.DateTimeField(null=True)
+    created = models.DateTimeField(auto_now_add=True)
+    last_seen_at = models.DateTimeField(null=True)
+    expired_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    revoke_reason = models.CharField(max_length=24, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["user", "revoked_at", "expired_at", "refresh_expires_at"]),
+            models.Index(fields=["device", "revoked_at", "expired_at"]),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["device"],
+                condition=Q(revoked_at__isnull=True, expired_at__isnull=True),
+                name="one_active_session_per_installation",
+            )
+        ]
+
+
+class DeviceRegistrationReceipt(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    device = models.ForeignKey(UserDevice, on_delete=models.CASCADE)
+    operation_id = models.UUIDField()
+    request_hash = models.CharField(max_length=64)
+    response_json = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["user", "device", "operation_id"], name="uniq_device_reg_op")
+        ]
+
+
+class PushTokenOwnership(models.Model):
+    push_token_hash = models.CharField(max_length=64, primary_key=True)
+    assignment_seq = models.PositiveBigIntegerField(default=0)
+    updated_at = models.DateTimeField()
+
+
+class ReattestProofUse(models.Model):
+    proof_digest = models.CharField(max_length=64, primary_key=True)
+    session = models.ForeignKey(DeviceSession, on_delete=models.CASCADE)
+    request_hash = models.CharField(max_length=64)
+    recovery_id = models.UUIDField(null=True, unique=True)
+    retain_until = models.DateTimeField()
+    created_at = models.DateTimeField()
+
+
+class PushTokenTombstone(models.Model):
+    push_token_hash = models.CharField(max_length=64)
+    prior_device_id = models.UUIDField()
+    prior_user_id = models.PositiveBigIntegerField()
+    prior_token_generation = models.PositiveIntegerField()
+    eviction_seq = models.PositiveBigIntegerField()
+    migrated_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["push_token_hash", "prior_device_id"], name="uniq_token_tombstone")
+        ]
+
+
+def default_flags():
+    return dict.fromkeys(("downloads", "cast", "hls", "follows", "continue_watching", "app_lock_required"), False)
+
+
+def default_policy():
+    return dict(
+        license_ttl_days=30, offline_grace_days=30, max_concurrent=2, default_quota_gb=10, reattest_interval_days=7
+    )
+
+
+version = RegexValidator(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+
+
+class MobileAppConfig(models.Model):
+    platform = models.CharField(max_length=10, choices=PLATFORMS, unique=True)
+    min_supported_version = models.CharField(max_length=32, default="1.0.0", validators=[version])
+    latest_version = models.CharField(max_length=32, default="1.0.0", validators=[version])
+    store_url = models.URLField(blank=True)
+    store_available = models.BooleanField(default=False)
+    flags = models.JSONField(default=default_flags)
+    flag_min_versions = models.JSONField(default=dict, blank=True)
+    download_policy = models.JSONField(default=default_policy)
+    maintenance = models.JSONField(blank=True, null=True)
+
+    def __str__(self):
+        return self.get_platform_display()
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+
+        if (
+            not isinstance(self.flags, dict)
+            or self.flags.keys() != default_flags().keys()
+            or not all(isinstance(value, bool) for value in self.flags.values())
+        ):
+            raise ValidationError({"flags": "Supply a boolean for each supported flag."})
+        if not isinstance(self.flag_min_versions, dict) or not self.flag_min_versions.keys() <= self.flags.keys():
+            raise ValidationError({"flag_min_versions": "Unknown flag."})
+        for minimum in self.flag_min_versions.values():
+            version(minimum)
+        if self.flags["hls"]:
+            raise ValidationError({"flags": "HLS is unavailable before 1.1."})

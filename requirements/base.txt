@@ -23,3 +23,6 @@ setuptools==84.2.1
 sqlparse==0.6.1
 urllib3==2.8.0
 wheel==0.48.0
+
+cryptography==51.0.1
+google-auth[requests]==2.63.6

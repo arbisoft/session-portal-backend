@@ -29,7 +29,7 @@ load_dotenv()
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY")
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.getenv("DJANGO_DEBUG", False)
+DEBUG = os.getenv("DJANGO_DEBUG", "false").lower() in ("1", "true", "yes")
 
 ALLOWED_HOSTS = []
 
@@ -69,6 +69,7 @@ INSTALLED_APPS = [
     'rest_framework',
     'django_filters',
     'drf_spectacular',
+    'rest_framework_simplejwt.token_blacklist',
     'users',
     'events'
 ]
@@ -120,7 +121,7 @@ WSGI_APPLICATION = 'arbisoft_sessions_portal.wsgi.application'
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.postgresql",
-        'NAME': 'asp',
+        'NAME': os.getenv('DB_NAME', 'asp'),
         'USER': '',
         'PASSWORD': '',
         'HOST': 'localhost',
@@ -211,8 +212,8 @@ CACHES = {
     }
 }
 
-CELERY_BROKER_URL = "redis://redis:6379/0"
-CELERY_RESULT_BACKEND = 'redis://redis:6379/0'
+CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "redis://redis:6379/0")
+CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", CELERY_BROKER_URL)
 CELERY_BEAT_SCHEDULE = {
     'cleanup-upload-sessions': {
         'task': 'events.tasks.cleanup_upload_sessions',
@@ -295,3 +296,29 @@ try:
     from .local import *
 except Exception:
     pass
+
+
+def csv_setting(key, default=''):
+    return tuple(value.strip() for value in os.getenv(key, default).split(',') if value.strip())
+
+
+APPEND_SLASH = False
+REVIEW_ENVIRONMENT = os.getenv('REVIEW_ENVIRONMENT') == '1'
+PUSH_DELIVERY_ENABLED = not REVIEW_ENVIRONMENT and os.getenv('PUSH_DELIVERY_ENABLED') == '1'
+if REVIEW_ENVIRONMENT:
+    SENTRY_ENVIRONMENT = 'review'
+    DEBUG = False
+
+PUBLIC_API_ORIGIN = os.getenv('PUBLIC_API_ORIGIN', 'https://review-sessions.arbisoft.dev' if REVIEW_ENVIRONMENT
+                              else 'https://sessions.arbisoft.com').rstrip('/')
+GOOGLE_OAUTH_CLIENT_IDS = csv_setting('GOOGLE_OAUTH_CLIENT_IDS')
+ALLOWED_GOOGLE_HD = csv_setting('ALLOWED_GOOGLE_HD', 'arbisoft.com,edly.io')
+VPN_CIDRS = csv_setting('VPN_CIDRS')
+EVENT_WRITES_FROZEN = os.getenv('EVENT_WRITES_FROZEN') == '1'
+MEDIA_SERVE_MODE = os.getenv('MEDIA_SERVE_MODE', 'django')
+MEDIA_GRANT_KEYS = dict(item.split(':', 1) for item in csv_setting('MEDIA_GRANT_KEYS'))
+MOBILE_REPLAY_KEY = os.getenv('MOBILE_REPLAY_KEY')
+REATTEST_INTERVAL = timedelta(days=7)
+REST_FRAMEWORK['DEFAULT_THROTTLE_RATES'].update(
+    auth_login='10/min', auth_refresh='30/min', reviewer_login='5/min', offline_logout='10/min', playback='60/min',
+)

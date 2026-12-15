@@ -3,21 +3,60 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.admin import UserAdmin
 
 from users.forms import CustomUserCreationForm
+from users.models import DeviceSession, MobileAppConfig, UserProfile
 
 User = get_user_model()
 
 
 class CustomUserAdmin(UserAdmin):
-    """ Custom Admin for User Model"""
+    """Custom Admin for User Model"""
+
     add_form = CustomUserCreationForm
     add_fieldsets = (
-        (None, {
-            "classes": ("wide",),
-            "fields": ("username", "email", "first_name", "last_name", "password1", "password2"),
-        }),
+        (
+            None,
+            {
+                "classes": ("wide",),
+                "fields": ("username", "email", "first_name", "last_name", "password1", "password2"),
+            },
+        ),
     )
-    search_fields = ['first_name', 'last_name', 'email']
+    search_fields = ["first_name", "last_name", "email"]
 
 
 admin.site.unregister(User)
 admin.site.register(User, CustomUserAdmin)
+
+
+class ProfileInline(admin.StackedInline):
+    model = UserProfile
+    readonly_fields = ("avatar_url",)
+    extra = 1
+
+
+CustomUserAdmin.inlines = [ProfileInline]
+admin.site.register(MobileAppConfig)
+
+
+@admin.register(DeviceSession)
+class SessionAdmin(admin.ModelAdmin):
+    fields = (
+        "id",
+        "user",
+        "kind",
+        "created",
+        "last_seen_at",
+        "expires_hard_at",
+        "refresh_expires_at",
+        "revoked_at",
+        "expired_at",
+        "revoke_reason",
+    )
+    readonly_fields = fields
+    list_display = ("user", "kind", "created", "revoked_at", "expired_at")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
