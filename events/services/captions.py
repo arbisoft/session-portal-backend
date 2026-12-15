@@ -18,7 +18,11 @@ def srt_to_vtt(source):
     if len(data) > settings.CAPTIONS_MAX_FILE_BYTES:
         raise ValidationError("Caption file exceeds the configured limit.")
     try:
-        track = webvtt.from_buffer(BytesIO(data), format="srt")
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = data.decode("cp1252")
+        track = webvtt.from_buffer(BytesIO(text.encode("utf-8")), format="srt")
         if not track.captions or track.parse_issues:
             raise ValueError
         return track.content.encode("utf-8")
@@ -26,14 +30,19 @@ def srt_to_vtt(source):
         raise ValidationError("Invalid SubRip captions.") from exc
 
 
+def parse_attachment(field) -> bytes:
+    """Read the same safe, bounded source for preview and conversion."""
+    safe_name(field.storage, field.name)
+    with field.storage.open(field.name, "rb") as source:
+        return srt_to_vtt(source)
+
+
 def converted_name(asset_id, field):
     """Keep the original and give replacement objects a fresh immutable path."""
     storage = field.storage
     if not getattr(field, "_committed", True):
         field.save(f"{asset_id}/original.srt", field.file, save=False)
-    safe_name(storage, field.name)
-    with storage.open(field.name, "rb") as source:
-        payload = srt_to_vtt(source)
+    payload = parse_attachment(field)
     name = f"{asset_id}/en.vtt"
     if storage.exists(name):
         name = f"{asset_id}/{uuid4().hex}/en.vtt"

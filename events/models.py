@@ -261,6 +261,7 @@ class VideoAsset(models.Model):
         blank=True,
         validators=[validate_new_caption_file],
     )
+    captions_source = models.CharField(max_length=100, null=True, editable=False)
     file_size = models.BigIntegerField(default=0)  # in bytes
     view_count = models.PositiveIntegerField(default=0)
     objects = VideoAssetQuerySet.as_manager()

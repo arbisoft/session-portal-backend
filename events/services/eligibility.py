@@ -59,9 +59,12 @@ def save_event(event, args, kwargs):
 
 def convert_attachment(asset, changes):
     """Keep conversion inside the same media epoch as attachment replacement."""
+    if "captions_file" in changes:
+        changes["captions_source"] = None
     if (caption := changes.get("captions_file")) and str(caption).lower().endswith(".srt"):
         asset.captions_file = caption
         changes["captions_file"] = converted_name(asset.pk, asset.captions_file)
+        changes["captions_source"] = asset.captions_file.name
 
 
 def touch_associations(events, asset, replacement):
@@ -145,8 +148,9 @@ def save_asset(asset, args, kwargs):
             raise ProtectedFieldMutationError("Certify assets through audit or ingest_source")
         models.Model.save(asset, *args, **kwargs)
         if asset.captions_file and asset.captions_file.name.lower().endswith(".srt"):
+            asset.captions_source = asset.captions_file.name
             asset.captions_file = converted_name(asset.pk, asset.captions_file)
-            models.Model.save(asset, update_fields=["captions_file"])
+            models.Model.save(asset, update_fields=["captions_file", "captions_source"])
     else:
         fields = kwargs.get("update_fields")
         changes = {}

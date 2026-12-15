@@ -1,6 +1,6 @@
 """SubRip conversion, grant isolation and protected serving."""
 # pylint: disable=redefined-outer-name,unused-import
-from io import BytesIO
+from io import BytesIO, StringIO
 
 import pytest
 from rest_framework.test import APIClient
@@ -32,18 +32,29 @@ def test_creation_and_backfill(cues):
     """Keep original bytes, skip VTT, fence versions and fail closed on malformed history."""
     asset = VideoAssetFactory(captions_file=SimpleUploadedFile("talk.SRT", SRT))
     assert asset.captions_file.name == f"{asset.pk}/en.vtt"
+    assert asset.captions_source == "talk.SRT"
     assert (cues / "talk.SRT").read_bytes() == SRT
     (cues / "old.srt").write_bytes(SRT)
     old = VideoAssetFactory()
     # Reproduce a historical row that predates conversion.
     VideoAsset._base_manager.filter(pk=old.pk).update(captions_file="old.srt")  # pylint: disable=protected-access
+    output = StringIO()
+    call_command("convert_captions", "--dry-run", stdout=output)
+    assert f"Valid SRT: {old.pk}" in output.getvalue()
+    old.refresh_from_db()
+    assert old.media_version == 1 and not old.captions_source and not (cues / str(old.pk)).exists()
     call_command("convert_captions")
     call_command("convert_captions")
     old.refresh_from_db()
+    assert old.captions_source == "old.srt"
     assert old.media_version == 2 and old.captions_file.name.endswith("/en.vtt")
     assert (cues / "old.srt").read_bytes() == SRT
     (cues / "old.srt").write_bytes(b"not a cue")
     VideoAsset._base_manager.filter(pk=old.pk).update(captions_file="old.srt")  # pylint: disable=protected-access
+    errors = StringIO()
+    with pytest.raises(CommandError):
+        call_command("convert_captions", "--dry-run", stderr=errors)
+    assert f"Failed (ValidationError): {old.pk}" in errors.getvalue()
     with pytest.raises(CommandError):
         call_command("convert_captions")
     old.refresh_from_db()
@@ -53,6 +64,7 @@ def test_creation_and_backfill(cues):
 def test_upload_and_replace(catalog, settings, cues):
     """An old URL can never expose a replacement even when its name is reused."""
     client, asset = catalog
+    settings.PROTECTED_MEDIA = True
     settings.MEDIA_SERVE_MODE = "xaccel"
     asset.captions_file = SimpleUploadedFile("talk.srt", SRT)
     asset.save()
@@ -70,6 +82,7 @@ def test_upload_and_replace(catalog, settings, cues):
     assert receiver.get(url).status_code == 403
     assert b"First" in (cues / str(asset.pk) / "en.vtt").read_bytes()
     assert b"New" in asset.captions_file.read()
+    assert b"New" in (cues / asset.captions_source).read_bytes()
 
 
 def test_invalid_input(settings):
@@ -79,3 +92,29 @@ def test_invalid_input(settings):
     settings.CAPTIONS_MAX_FILE_BYTES = 2
     with pytest.raises(ValidationError):
         srt_to_vtt(BytesIO(SRT))
+
+
+def test_legacy_encoding():
+    source = SRT[3:].replace(b"First", b"\x93Caf\xe9\x94")
+    assert "“Café”" in srt_to_vtt(BytesIO(source)).decode()
+    with pytest.raises(ValidationError):
+        srt_to_vtt(BytesIO(source + b"\n2\ninvalid --> cue\nBad"))
+
+
+def test_paired_cutover(catalog, settings):
+    """Phase 2a preserves historical detail paths and only offers playable WebVTT cues."""
+    client, asset = catalog
+    settings.PROTECTED_MEDIA = False
+    rows = VideoAsset._base_manager.filter(pk=asset.pk)  # pylint: disable=protected-access
+    rows.update(captions_file="legacy.srt")
+    assert client.get(OBJECT).data["captions_file"].endswith("/legacy.srt")
+    assert not client.get(OBJECT + "playback/").data["captions"]
+    rows.update(captions_file="converted.vtt")
+    legacy = client.get(OBJECT).data["captions_file"]
+    assert legacy.endswith("/converted.vtt")
+    assert client.get(OBJECT + "playback/").data["captions"][0]["url"] == legacy
+    settings.PROTECTED_MEDIA = True
+    assert "?st=" in client.get(OBJECT).data["captions_file"]
+    assert "?st=" in client.get(OBJECT + "playback/").data["captions"][0]["url"]
+    settings.PROTECTED_MEDIA = False
+    assert client.get(OBJECT).data["captions_file"] == legacy

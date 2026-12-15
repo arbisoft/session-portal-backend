@@ -37,6 +37,7 @@ class VideoAssetQuerySet(ProtectedQuerySet):
             "video_file",
             "status",
             "captions_file",
+            "captions_source",
             "media_version",
             "association_id",
             "playable_on_mobile",

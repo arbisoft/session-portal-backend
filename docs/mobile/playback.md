@@ -10,7 +10,10 @@ For a missing row, revision conflict returns revision and position zero, complet
 
 ## Caption cutover
 
-Run `python manage.py convert_captions` on the migrated database and shared media volume before routing traffic to the new web workers. It retains SRT files, skips completed assets, reports failed IDs and exits nonzero on any failure. Correct the original or replace the attachment and rerun. Conversions change the media epoch, invalidating grants and offline rights. The first WebVTT file uses captions/{asset}/en.vtt. Replacements use a fresh subdirectory so an admitted request cannot read newer bytes. Complete the Phase 2b paired browser matrix in the infrastructure runbook before removing aliases.
+1. Deploy with `PROTECTED_MEDIA=0` (Phase 2a, the default on staff). Keep the VPN-only caption and thumbnail aliases. Review always uses protected media.
+2. Run `python manage.py convert_captions --dry-run`, correct failed IDs and run `python manage.py convert_captions` on the shared media volume until it exits zero. Existing WebVTT is skipped. The asset admin shows the retained SRT key in `captions_source`. Conversion bumps the media version, invalidates offline rights and starts a new progress history. Finish before enabling `downloads`, progress or HLS.
+3. After both caption and thumbnail backfills, switch them together with `PROTECTED_MEDIA=1` (Phase 2b). Re-run the four browser and upstream combinations in the infrastructure runbook. Before Phase 3b, roll back with the flag off and `MEDIA_SERVE_MODE=django` under VPN if needed.
+4. Remove both aliases only after the matrix passes (Phase 3b). From then on keep the flag on, including during rollback to Django serving.
 
 ## Adaptive playback
 

@@ -213,8 +213,10 @@ class VideoAssetSerializer(serializers.ModelSerializer):
         return settings.PUBLIC_API_ORIGIN + path if path else None
 
     def get_captions_file(self, video) -> str | None:
-        """Return only grant-protected WebVTT cues."""
-        return caption_url(self.context.get("request"), video)
+        """Preserve the legacy caption path until the protected WebVTT cutover."""
+        if settings.PROTECTED_MEDIA or settings.REVIEW_ENVIRONMENT:
+            return caption_url(self.context.get("request"), video)
+        return settings.PUBLIC_API_ORIGIN + video.captions_file.url if video.captions_file else None
 
     video_file = serializers.SerializerMethodField()
     video_type = serializers.SerializerMethodField()

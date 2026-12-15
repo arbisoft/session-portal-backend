@@ -126,6 +126,7 @@ erDiagram
         string status
         datetime conversion_started_at "nullable"
         string captions_file "nullable"
+        string captions_source "retained SRT storage key"
         bigint file_size "bytes"
         integer view_count
         uuid association_id
