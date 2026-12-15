@@ -111,7 +111,16 @@ add_header X-Frame-Options DENY always;
 add_header X-Content-Type-Options nosniff always;
 ```
 
-Render vpn.conf with one allow line per trusted subnet followed by deny all. A rewrite-phase return can bypass access-phase allow directives. On A, enforce VPN at the network boundary too. Proxy preflight to Django so VPN filtering runs first. In the TLS server use the following Jinja block. Keep the existing staff-only Next, BFF, admin, static and schema locations exclusively in the staff branch with vpn.conf in each. Strip the acceleration header there as well. Do not inherit unsafe stderr logs or another access log in the default server.
+Render vpn.conf from the same CIDRs exported as VPN_CIDRS. Keep login throttles in Django so failed passwords can return the precise reviewer lockout interval. Do not use an nginx login zone on the refresh endpoint.
+
+```nginx
+{% for cidr in asp_vpn_cidrs %}
+allow {{ cidr }};
+{% endfor %}
+deny all;
+```
+
+A rewrite-phase return can bypass access-phase allow directives. On A, enforce VPN at the network boundary too. Proxy preflight to Django so VPN filtering runs first. In the TLS server use the following Jinja block. Keep the existing staff-only Next, BFF, admin, static and schema locations exclusively in the staff branch with vpn.conf in each. Strip the acceleration header there as well. Do not inherit unsafe stderr logs or another access log in the default server.
 
 ```nginx
 http2 on;
@@ -121,6 +130,7 @@ if ($unsafe_path) { return 404; }
 include vpn.conf;
 {% endif %}
 location ^~ /api/ {
+    client_max_body_size {{ '64k' if asp_review else asp_staff_upload_limit }};
     {% if asp_review %}
     if ($review_ok = 0) { return 404; }
     {% else %}
@@ -216,6 +226,36 @@ type = "file"
 inputs = ["sanitized"]
 path = "/var/log/nginx/diagnostic.jsonl"
 encoding.codec = "json"
+```
+
+## Association files for staff
+
+Install both files under /srv/asp-links on the staff server only. Mode A keeps both behind the VPN. Use the custom scheme for app links until a separately approved public deployment. Render these two files using release signing metadata for the host being deployed.
+
+```json
+{"applinks":{"details":[{"appIDs":["{{ asp_apple_team_id }}.{{ asp_ios_bundle_id }}"],"components":[{"/":"/videos"},{"/":"/videos/*"},{"/":"/videos/results","?":{"search":"*"}}]}]}}
+```
+
+```json
+[{"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"android_app","package_name":"{{ asp_android_package }}","sha256_cert_fingerprints":{{ asp_play_signing_fingerprints | to_json }}}}]
+```
+
+Use `com.arbisoft.sessions` for the production app identifiers and the staging identifiers and signing certificates on staging. Add the following locations to the staff TLS block.
+
+```nginx
+{% if not asp_review %}
+{% for name in ['apple-app-site-association', 'assetlinks.json'] %}
+location = /.well-known/{{ name }} {
+    include vpn.conf;
+    if ($request_method != GET) { return 405; }
+    types {}
+    default_type application/json;
+    alias /srv/asp-links/{{ name }};
+    disable_symlinks on;
+    include security_headers.conf;
+}
+{% endfor %}
+{% endif %}
 ```
 
 ## Rollout checks
