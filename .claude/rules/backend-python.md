@@ -39,14 +39,14 @@ CI runs `tox -e quality`: `pylint events users`, `pycodestyle events users`, `is
 
 - No `print()` — use `logging`.
 - No bare `except Exception: pass` — handle, log with context, or re-raise.
-- Avoid broad `except Exception` unless it logs and re-raises or returns a deliberate fallback. ffmpeg failures in `VideoAsset.save()` are logged on purpose; keep that behavior explicit.
+- Avoid broad `except Exception` unless it logs and re-raises or returns a deliberate fallback. Workers must record conversion failures without leaking source paths.
 - Error messages to clients must not leak internal IDs, stack traces, or file-system paths.
 
 ## Logging
 
 - Logger name is `asp_api` — the only logger configured in `settings/base.py` `LOGGING` (console, `api.log`, `api_error.log`, mail_admins).
 - Use `logger = logging.getLogger("asp_api")` in new modules. Loggers created with `getLogger(__name__)` have no handler configured, so INFO/WARNING records from them are dropped.
-- ERROR and above: `logger.exception(...)` inside `except` blocks so the traceback is kept.
+- Use `logger.exception(...)` for application errors inside exception handlers. The logging filter retains module, function and line numbers while stripping raw exception text and locals.
 
 ## Type Hints & Docstrings
 

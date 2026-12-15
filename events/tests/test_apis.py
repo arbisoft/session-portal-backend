@@ -300,7 +300,7 @@ class TestEventsAPI:
         assert returned_ids == [other.id for other in reversed(others)][:5]
 
     def test_recommendations_for_a_duplicate_slug(self, user_client):
-        """ Slugs are not unique: the lowest-pk event is the current one instead of the request failing with a 500 """
+        """ Recommendations stay with the original claim when a later title matches. """
         tag = TagFactory()
         older = published(slug='talk')
         published(slug='talk')
@@ -393,7 +393,7 @@ class TestEventPlayableVideo:
         assert self.loaded(EventFactory(slug='empty')).playable_video() is None
 
     def test_python_and_sql_rules_agree(self):
-        """ event_videos (SQL) and playable_video (Python) pick the same asset """
+        """ playable_assets (SQL) and playable_video (Python) pick the same asset """
         event = EventFactory(slug='talk')
         VideoAssetFactory(event=event)
         make_playable(VideoAssetFactory(event=event), VideoAssetFactory(event=event))
@@ -403,10 +403,10 @@ class TestEventPlayableVideo:
 
 @pytest.mark.django_db
 class TestVideoAssetDetailDuplicateSlugs:
-    """ Test cases for the video asset detail endpoint when slugs are not unique """
+    """ Video detail follows the canonical claim for each same-title event. """
 
     def test_duplicate_slug_returns_chosen_asset(self, user_client):
-        """ Two events with the same slug answer 200 with the asset the stream endpoint serves """
+        """ The later event has its own slug and advertises its own stream. """
         older = EventFactory(slug='talk')
         newer = EventFactory(slug='talk')
         VideoAssetFactory(event=older, title='No file')

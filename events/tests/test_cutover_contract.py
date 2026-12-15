@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from django.apps import apps
 from django.urls import reverse
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,3 +38,11 @@ def test_documented_review_matrix(method, route, args, allowed):
     label = next((name for pattern, name in patterns if re.match(pattern, path)), "other")
     rules = re.findall(r"~(\S+) 1;", methods)
     assert any(re.match(rule, f"{method}:{label}") for rule in rules) is allowed
+
+
+def test_database_diagram_covers_both_apps():
+    """Keep every concrete backend model in the schema inventory."""
+    diagram = (ROOT / "DATABASE_DESIGN.md").read_text(encoding="utf-8")
+    entities = set(re.findall(r"^    (\w+) \{$", diagram, flags=re.MULTILINE))
+    models = {model.__name__ for app in ("events", "users") for model in apps.get_app_config(app).get_models()}
+    assert not models - entities

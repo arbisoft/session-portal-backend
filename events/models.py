@@ -179,9 +179,9 @@ class Event(models.Model):
 
     def playable_video(self) -> "VideoAsset | None":
         """
-        Lowest-pk video of the event that has a file, read from prefetched ``videos`` when available.
+        Return the lowest-pk READY video with a file from the prefetched client-visible set.
 
-        Its SQL counterpart is ``events.v1.utils.event_videos``, which must be kept in step with it.
+        ``events.visibility.playable_assets`` also requires mobile certification for mobile callers.
         """
         videos = (video for video in self.videos.all() if video.video_file and video.status == "READY")
         return min(videos, key=attrgetter("pk"), default=None)

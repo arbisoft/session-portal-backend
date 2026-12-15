@@ -132,7 +132,7 @@ class TestIncrementViewCountAPI:
         assert counts == {unplayable.pk: 0, first_playable.pk: 1, second_playable.pk: 0}
 
     def test_duplicate_slug_prefers_lowest_playable_event(self, user_client):
-        """ Of several events sharing the slug the lowest pk wins when each has a playable video """
+        """ The first claim stays with the original event when titles collide. """
         older_asset = VideoAssetFactory(event=EventFactory(slug='talk'))
         newer_asset = VideoAssetFactory(event=EventFactory(slug='talk'))
         make_playable(older_asset, newer_asset)
@@ -288,7 +288,7 @@ class TestVideoAssetWorker:
         assert asset.status == VideoAsset.VideoStatus.FAILED
 
     def test_probe_error_is_failed(self):
-        """ An ffmpeg error is logged by save(), leaving duration 0, so the asset is FAILED """
+        """ A worker probe failure leaves the asset FAILED with zero duration. """
         broken = fake_ffmpeg(duration=0)
         broken.probe.side_effect = ffmpeg.Error('ffprobe', b'', b'invalid data')
 

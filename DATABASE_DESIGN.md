@@ -12,10 +12,26 @@ erDiagram
     Event ||--o{ EventPresenter : has
     auth_User ||--o{ EventPresenter : presents
 
-    %% Todo: Add Workstream Integration tables
-    %% Event ||--o| WorkstreamEvent : links_to
-    %% WorkstreamEvent ||--|{ WorkstreamComment : has
-    %% WorkstreamEvent ||--|{ WorkstreamRating : has
+    auth_User ||--o| UserProfile : has
+    auth_User ||--o| GoogleIdentity : binds
+    auth_User ||--o{ GoogleLinkReview : reconciles
+    auth_User ||--o{ DeviceSession : authenticates
+    UserDevice ||--o{ DeviceSession : hosts
+    UserDevice |o--o| DeviceSession : selects_active
+    UserDevice ||--o{ DeviceRegistrationReceipt : records
+    auth_User ||--o{ DeviceRegistrationReceipt : requests
+    DeviceSession ||--o{ ReattestProofUse : consumes
+    auth_User ||--o{ Notification : receives
+    Event |o--o{ Notification : concerns
+    Event |o--o{ EventSlugAlias : claims
+    Event ||--o| PublicationCandidate : marks
+    auth_User ||--o{ ViewReceipt : counts
+    VideoAsset ||--o{ MediaAudit : inspects
+    VideoAsset |o--o{ MediaRendition : encodes
+    VideoAsset |o--o{ DownloadLicense : licenses
+    MediaRendition |o--o{ DownloadLicense : identifies
+    DeviceSession ||--o{ DownloadLicense : authorizes
+    auth_User ||--o{ DownloadLicense : holds
 
     auth_User {
         int id PK
@@ -35,7 +51,11 @@ erDiagram
         int id PK
         int creator_id FK
         string title
-        string slug "nullable, set by post_save signal"
+        string slug UK "nonempty canonical claim"
+        bigint visibility_version
+        datetime first_eligible_at "nullable"
+        boolean publication_suppressed
+        boolean review_only
         text description
         datetime event_time
         string event_type
@@ -57,6 +77,9 @@ erDiagram
         string captions_file "nullable"
         bigint file_size "bytes"
         integer view_count
+        uuid association_id
+        integer media_version
+        boolean playable_on_mobile
         datetime created
         datetime modified
     }
@@ -111,41 +134,160 @@ erDiagram
         int user_id FK
     }
 
-    %% WorkstreamEvent {
-    %%     int id PK
-    %%     string workstream_id
-    %%     string title
-    %%     text description
-    %%     datetime event_date
-    %%     string status
-    %%     string requester_email
-    %%     string presenter_email
-    %%     datetime created_at
-    %%     datetime updated_at
-    %% }
-
-    %% WorkstreamComment {
-    %%     int id PK
-    %%     int workstream_event_id FK
-    %%     string author_email
-    %%     text content
-    %%     datetime created_at
-    %%     datetime updated_at
-    %% }
-
-    %% WorkstreamRating {
-    %%     int id PK
-    %%     int workstream_event_id FK
-    %%     string user_email
-    %%     integer rating
-    %%     datetime created_at
-    %% }
+    UserProfile {
+        bigint id PK
+        int user_id FK,UK
+        string avatar_url
+        datetime reviewer_expires_at
+    }
+    GoogleIdentity {
+        bigint id PK
+        int user_id FK,UK
+        string iss "unique with sub"
+        string sub
+        string email_at_link
+        datetime linked_at
+    }
+    GoogleLinkReview {
+        bigint id PK
+        int user_id FK
+        string email
+        string sub
+        string cause
+        datetime created_at
+        datetime released_at
+        string operator
+        text reason
+    }
+    UserDevice {
+        uuid device_id PK
+        uuid active_session_id FK
+        string installation_secret_hash
+        bigint last_login_seq
+        uuid last_login_attempt_id
+        bigint token_generation
+        bigint registration_revision
+        bigint push_eviction_seq
+    }
+    DeviceSession {
+        uuid id PK
+        int user_id FK
+        uuid device_id FK
+        string kind
+        string current_jti
+        string previous_jti
+        datetime previous_grace_until
+        datetime last_attested_at
+        datetime refresh_expires_at
+        datetime expires_hard_at
+        datetime expired_at
+        datetime revoked_at
+    }
+    DeviceRegistrationReceipt {
+        bigint id PK
+        int user_id FK
+        uuid device_id FK
+        uuid operation_id
+        string request_hash
+        json response_json
+    }
+    PushTokenOwnership {
+        string push_token_hash PK
+        bigint assignment_seq
+        datetime updated_at
+    }
+    PushTokenTombstone {
+        bigint id PK
+        string push_token_hash
+        uuid prior_device_id
+        bigint prior_user_id
+        bigint prior_token_generation
+        bigint eviction_seq
+        datetime migrated_at
+    }
+    ReattestProofUse {
+        string proof_digest PK
+        uuid session_id FK
+        string request_hash
+        uuid recovery_id UK
+        datetime retain_until
+    }
+    MobileAppConfig {
+        bigint id PK
+        string platform UK
+        string min_supported_version
+        string latest_version
+        json flags
+        json flag_min_versions
+        json download_policy
+        json maintenance
+    }
+    Notification {
+        uuid id PK
+        int user_id FK
+        int event_id FK
+        bigint user_seq
+        string type
+        datetime read_at
+        datetime display_at
+    }
+    EventSlugAlias {
+        string slug PK
+        int event_id FK "nullable"
+        string kind
+        datetime created_at
+    }
+    PublicationCandidate {
+        bigint id PK
+        int event_id FK,UK
+        datetime created_at
+        datetime processed_at
+    }
+    ViewReceipt {
+        bigint id PK
+        int user_id FK
+        uuid operation_id
+        bigint event_id
+        int view_count
+    }
+    MediaAudit {
+        bigint id PK
+        int asset_id FK
+        datetime created_at
+        boolean passed
+        json details
+    }
+    MediaRendition {
+        bigint id PK
+        int video_asset_id FK
+        int media_version
+        string kind
+        string label
+        string status
+        string sha256
+    }
+    DownloadLicense {
+        uuid id PK
+        uuid transfer_id
+        int user_id FK
+        uuid session_id FK
+        int event_id
+        int video_asset_id FK
+        uuid association_id
+        bigint rendition_id FK
+        int media_version
+        bigint revision
+        bigint validated_visibility_version
+        datetime offline_valid_until
+        datetime revoked_at
+        string revoke_reason
+    }
 
 ```
 
 ## Notes
 
-- The source of truth is `events/models.py`. Update this diagram in the same change as a model or migration.
+- The diagram shows relationships and selected fields. The complete definitions live in `events/models.py` and `users/models.py`. Update this diagram in the same change as a model or migration.
 - `EventTag` and `EventPlaylist` are the join tables Django generates for `Event.tags` and `Event.playlists` (`events_event_tags`, `events_event_playlists`); they are not separate models and have no timestamps.
 - `EventPresenter` is an explicit model with `unique_together = (event, user)`.
 - `event_type` is `SESSION`. `Event.status` is `DRAFT`, `PUBLISHED` or `ARCHIVED`, defaulting to `DRAFT`. `VideoAsset.status` is `PROCESSING`, `READY` or `FAILED`.
@@ -153,4 +295,7 @@ erDiagram
 - The explicit foreign keys (`Event.creator`, `VideoAsset.event`, `EventPresenter.event`, `EventPresenter.user`) use `on_delete=DO_NOTHING`.
 - `VideoAsset.video_file` only accepts the `mp4`, `mov`, `avi` and `webm` extensions.
 - `UploadSession` tracks one resumable upload (see `UPLOADS.md`). `status` is `UPLOADING`, `FINALIZING`, `COMPLETED`, `FAILED`, `CANCELLED` or `EXPIRED`. Check constraints keep `file_size > 0` and `0 <= offset <= file_size`; `(owner, client_key)` is unique when `client_key` is not empty; `(status, expires_at)` is indexed for the cleanup sweep. `owner` uses `DO_NOTHING` like the other user keys; `video_asset` uses `SET_NULL` because the session is bookkeeping and must not block deleting an asset. The bytes live on disk, never in the database.
-- `auth_User` is Django's built-in user model; the `users` app defines no models.
+- Django owns `auth_User`. The users app stores the unique Google issuer/subject binding, seed review evidence and operator decisions separately. Successful sign-ins update `last_login`. Seeding does not.
+- A device has at most one unexpired, unrevoked family. Registration receipts are unique per user, device and operation. Ownership counters and tombstones retain hashed token history without foreign keys. Notification sequence numbers are unique per user.
+- Canonical slugs and aliases share one namespace with reserved and ambiguous claims. A deleted event leaves its claim unowned. Historical publications are suppressed during migration.
+- Eligibility changes use `events/services/eligibility.py`. An audit can change visibility without replacing media. Replacement increments the media version and revokes affected licences. A new attachment gets a new association ID. View receipts and licences keep event IDs as snapshots.

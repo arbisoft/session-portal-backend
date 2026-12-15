@@ -26,7 +26,7 @@ STREAM_PATH = '/api/v1/events/videoasset/{}/stream/'
 
 
 def attach_file(asset, content=CONTENT, name='talk.mp4'):
-    """ Store ``content`` for ``asset`` without VideoAsset.save(), which would run ffmpeg """
+    """ Store ``content`` for ``asset`` without scheduling media processing """
     asset.video_file.save(name, ContentFile(content), save=False)
     VideoAsset._base_manager.filter(pk=asset.pk).update(video_file=asset.video_file.name)
     return asset
@@ -426,11 +426,7 @@ class TestDuplicateSlugStream:
     url = staticmethod(lambda: reverse('video-asset-stream', args=['dup']))
 
     def test_lowest_pk_event_with_file_streams(self, user_client, media_storage):
-        """
-        The stream is keyed by slug, so a duplicate-slug event B advertises a stream path that serves
-        event A's bytes. This is acceptable only because duplicate slugs are treated as a data error
-        and a duplicate can never serve its own video.
-        """
+        """A later event with the same title cannot take ownership of the original stream."""
         attach_file(VideoAssetFactory(event=EventFactory(slug='dup')), content=b'A' * 10, name='a.mp4')
         attach_file(VideoAssetFactory(event=EventFactory(slug='dup')), content=b'B' * 20, name='b.mp4')
         response = user_client.get(self.url())

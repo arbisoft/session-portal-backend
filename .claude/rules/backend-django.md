@@ -11,7 +11,7 @@ paths:
 
 - Each app exposes a versioned API under `<app>/v1/` (`serializers.py`, `views.py`, `urls.py`; `events` also has `filters.py`, `pagination.py`, `utils.py`, `uploads.py`, `streaming.py`, `transcoding.py`).
 - A new API version is a sibling package (`v2/`), never an edit that changes the contract of `v1`.
-- Shared permission classes live in `users/permissions.py` (`IsStaffPermission`), including for `events` endpoints.
+- `users/models.py` extends Django User with identity, profile, installation, session, registration, configuration and notification state. Shared staff permissions live in `users/permissions.py`.
 
 ## View Discipline
 
@@ -23,7 +23,7 @@ paths:
 - Use generic DRF views (`ListAPIView`, `CreateAPIView`, ...) for CRUD, `APIView` for one-off endpoints.
 - Query-param filtering belongs in a `django_filters` `FilterSet` (`events/v1/filters.py`). When a view needs a bare param, validate it through a serializer instead of `request.query_params.get()` + manual casting.
 - Annotate every endpoint with `drf_spectacular` `@extend_schema` (precedent: `events/v1/views.py`) so `/api/schema/` stays accurate; the web client's TypeScript models are maintained by hand from it.
-- Every view is covered by the global `IsAuthenticated` default. Opt out (`permission_classes = []`) only for login endpoints. Staff-only endpoints add `IsStaffPermission` explicitly.
+- Default to authenticated web JWT access. Opt shared endpoints into mobile authentication explicitly. Body credentials and signed grants have separate validation. Keep staff writes behind `IsStaffPermission`.
 
 ## Query Optimization
 
@@ -32,7 +32,7 @@ paths:
 - Event list/detail endpoints traverse `creator`, `tags`, `playlists`, `presenters`, and the reverse `videos` relation; any new field on them needs matching `select_related`/`prefetch_related`. `Event.objects.with_card_data()` (`EventQuerySet` in `events/models.py`) owns that prefetch set: build every queryset that feeds `EventSerializer` from it and extend it when a serializer field is added. `.first()` and `.filter()` on a related manager bypass the prefetch cache; read the prefetched `.all()` instead (precedent: `Event.playable_video`).
 - `bulk_create()` / `bulk_update()` for batches — never loop-save.
 - `.only()` / `.defer()` or `values()` on hot paths when full rows are not needed (see `VideoAssetIncrementViewCountView`).
-- `QuerySet.update()` when touching columns on a `VideoAsset` without needing ffmpeg: `VideoAsset.save()` runs ffmpeg whenever `video_file` is set.
+- Use `events/services/eligibility.py` to change eligibility, associations and media or increment view counts. Querysets reject direct protected mutations. Filter prefetched media through `events.visibility.playable_assets`.
 
 ## Serializers
 
@@ -49,21 +49,21 @@ paths:
 - `db_index=True` on fields used in frequent filters and lookups.
 - Define `Meta.ordering` only when necessary.
 - `Event` foreign keys use `on_delete=DO_NOTHING` and `EventAdmin` disables deletion — keep new relations consistent with that choice and say why if they differ.
-- Event slugs are assigned by the `post_save` signal in `events/signals.py`. Do not set them elsewhere.
+- `Event.save()` reserves a unique canonical claim through `events/slugs.py` before insertion. Use `rename_event` to change it and preserve the alias. Respect the write freeze.
 - File fields use the module-level storages in `events/models.py`; don't instantiate storages in views or serializers.
 - Stored names of video and thumbnail files come from the server, never the client filename: set `upload_to=unguessable_upload_name` (`events/models.py`, used by `VideoAsset.video_file` and `thumbnail`) on any new media field that serves private content. `captions_file` is the one field without it.
 
 ## Migrations
 
 - Any model, field, constraint, or relation change ships with its migration in the same PR.
-- Tests run with migrations disabled (`DisableMigrations`), so a green suite does not prove a migration works. Follow the `django-migration-standards` skill.
+- Tests default to disabled migrations. Use `TEST_USE_MIGRATIONS=1` for migration tests, including the populated slug rollback and reapplication in CI.
 - Data backfills use a data migration, not an ad-hoc script. Keep schema and data in separate files. Exception: a backfill that moves or converts files on disk (or runs for hours) is a resumable, idempotent management command with `--dry-run`, because a migration cannot roll files back with the transaction (precedents: `convert_videoassets`, `rename_media_files`). Pair it with the schema migration and document it in the README or `UPLOADS.md`.
 - Watch for: NOT NULL without default on populated tables, irreversible `RunPython`, rename-and-use in one PR, new Postgres extensions (the test DB creates `pg_trgm` in `conftest.py`, not through migrations).
 - Migrations must stay backwards-compatible with the code currently deployed (PR template requirement).
 
 ## Celery Tasks
 
-- Celery is used for Google Drive video imports and for resumable-upload finalization and cleanup (`events/tasks.py`). Tasks must be idempotent: the broker is Redis and a task can be redelivered.
+- Queue admin and multipart uploads on `media` after commit. Drive import, resumable finalization and cleanup also use Celery. Recheck the source and status before settlement so redelivery cannot overwrite a newer asset.
 - Dispatch from inside a transaction with `transaction.on_commit(partial(task.delay, ...))` so the worker never sees uncommitted rows (precedent: `events/v1/uploads.py`).
 - Retry transient failures declaratively with `autoretry_for=(...)`, `retry_backoff=True`, `retry_backoff_max`, `max_retries` (precedent: `finalize_upload_session`); do not hand-roll retry loops.
 - Guard state transitions with `select_for_update()` inside `transaction.atomic()`; use `nowait=True` for request paths and `skip_locked=True` for sweepers (precedent: `events/v1/uploads.py`).

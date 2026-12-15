@@ -48,8 +48,8 @@ Setup guide to set up the project from scratch.
 | ------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | Python 3.12               | Everything                                                                                                     |
 | PostgreSQL 16             | Everything. SQLite does not work: search uses `django.contrib.postgres` trigram similarity                     |
-| ffmpeg                    | Every video upload. `VideoAsset.save()` runs ffmpeg synchronously to read the duration and extract a thumbnail; resumable finalization also converts the video to MP4 (CPU heavy, can take hours) |
-| Redis and a Celery worker | Google Drive video imports and finalizing resumable uploads. The single-request upload does not need them     |
+| ffmpeg and ffprobe | Workers probe, decode and normalize uploads and generate posters. Long conversions require a dedicated media queue. |
+| Redis and Celery | All upload paths, Drive imports, maintenance and distributed throttle counters |
 | Docker and docker-compose | Option 2 only                                                                                                  |
 
 ## Set up Environment Variables
@@ -72,7 +72,7 @@ DJANGO_DEBUG=<django debug flag>
 | --------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` | `settings/local.py` (copied from `local.example.py`), `settings/test.py`, and `docker-compose.yml` | `settings/base.py` hardcodes an empty database user, so the server needs `local.py` to connect. Use `DB_HOST=localhost` for Option 1 and `DB_HOST=db` for Option 2. `docker-compose.yml` uses only `DB_USER`, `DB_PASSWORD` and `DB_NAME`. `settings/test.py` falls back to `testdb` / `testuser` / `testpassword` / `localhost` / `5432` when a variable is unset |
 | `DJANGO_SECRET_KEY`                                       | `settings/base.py`                                                                                 | No default. Tests use their own key                                                                                                                                                                                                                                                                                                                                |
-| `DJANGO_DEBUG`                                            | `settings/base.py`                                                                                 | Any non-empty value, including `False`, turns debug on. Leave it unset to turn it off. `ALLOWED_HOSTS` is empty, so `runserver` refuses to start with debug off: set it for local development. Debug also serves `/media/thumbnails/` and `/media/captions/` (never videos: those are streamed by the authenticated `/api/v1/events/videoasset/<slug>/stream/` endpoint)                                                                                                                                   |
+| `DJANGO_DEBUG` | `settings/base.py` | Enabled by 1, true or yes. Review forces debug off. Configure `ALLOWED_HOSTS` for local use. |
 | `DJANGO_PORT`                                             | `docker-compose.yml` only                                                                          | Port that `runserver` binds and that the `django` container publishes. With Option 1, `runserver` uses its own default (8000)                                                                                                                                                                                                                                      |
 | `RESUMABLE_UPLOAD_*` | `settings/base.py` | Optional limits and locations for resumable uploads (file size, chunk size, session TTL, partial-file directory). Defaults and meaning are in the Settings table of [UPLOADS.md](UPLOADS.md) |
 | `VIDEO_TRANSCODE_TIMEOUT_SECONDS` | `settings/base.py` | Longest one video conversion may run, in seconds. Defaults to 18000 (5 h). Keep it below `RESUMABLE_UPLOAD_FINALIZE_TIMEOUT_HOURS` |
@@ -218,14 +218,14 @@ $ python manage.py runserver
 
 ### Redis and Celery
 
-These are needed by the Google Drive import (the "Google Drive Link" field on a video asset in the Django admin, and `prepopulate_events`) and by resumable uploads, whose finalization step runs as a Celery task. The older single-request upload endpoint does not need them.
+Run workers for ordinary and media tasks. Admin and multipart uploads return while processing is queued. For the separate production queues and scheduler, see [the mobile cutover guide](docs/mobile/infra-changes.md).
 
 Start Redis and a Celery worker:
 
 ```bash
 $ brew install redis
 $ brew services start redis
-$ celery -A arbisoft_sessions_portal worker -l info
+$ celery -A arbisoft_sessions_portal worker -Q celery,media -l info
 ```
 
 Resumable uploads also need Celery beat, which runs the hourly `cleanup_upload_sessions` task (`CELERY_BEAT_SCHEDULE`). In a second terminal:
