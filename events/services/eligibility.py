@@ -65,6 +65,26 @@ def clean_retired() -> None:
         rows.filter(pk=row.pk).update(file="")
 
 
+def invalidate_media(asset: VideoAsset, changes: dict, moved: bool) -> None:
+    """Revoke old rights and retain complete MP4s only when the source and association are unchanged."""
+    if moved:
+        revoke_licenses(timezone.now(), "detached", video_asset_id=asset.pk)
+        asset.association_id = uuid.uuid4()
+        if changes["event_id"] is None:
+            asset.playable_on_mobile = False
+    if "video_file" in changes or "captions_file" in changes:
+        revoke_licenses(timezone.now(), "media_changed", video_asset_id=asset.pk)
+    elif changes.get("playable_on_mobile") is False or changes.get("status", "READY") != "READY":
+        revoke_licenses(timezone.now(), "not_supported", video_asset_id=asset.pk)
+    if (moved and changes["event_id"] is not None) or "video_file" in changes or "captions_file" in changes:
+        if not moved and "video_file" not in changes:
+            asset.renditions.filter(kind="mp4", media_version=asset.media_version, status="READY").update(
+                media_version=asset.media_version + 1, modified=timezone.now()
+            )
+        asset.media_version += 1
+        retire_renditions([asset], keep_version=asset.media_version)
+
+
 @transaction.atomic
 def change_asset(pk, *, expected=None, **changes):
     """Compare the source again after long conversions and lock both sides of a move."""
@@ -78,22 +98,7 @@ def change_asset(pk, *, expected=None, **changes):
         return None
     previous = (asset.status, asset.playable_on_mobile, asset.media_version)
     moved = "event_id" in changes and changes["event_id"] != asset.event_id
-    if moved:
-        revoke_licenses(timezone.now(), "detached", video_asset_id=pk)
-        asset.association_id = uuid.uuid4()
-        if changes["event_id"] is None:
-            asset.playable_on_mobile = False
-    if "video_file" in changes or "captions_file" in changes:
-        revoke_licenses(timezone.now(), "media_changed", video_asset_id=pk)
-    elif changes.get("playable_on_mobile") is False or changes.get("status", "READY") != "READY":
-        revoke_licenses(timezone.now(), "not_supported", video_asset_id=pk)
-    if (moved and changes["event_id"] is not None) or "video_file" in changes or "captions_file" in changes:
-        if not moved and "video_file" not in changes:
-            asset.renditions.filter(kind="mp4", media_version=asset.media_version, status="READY").update(
-                media_version=asset.media_version + 1, modified=timezone.now()
-            )
-        asset.media_version += 1
-        retire_renditions([asset], keep_version=asset.media_version)
+    invalidate_media(asset, changes, moved)
     if "video_file" in changes or changes.get("status") == "PROCESSING":
         changes["conversion_started_at"] = None
     if "video_file" in changes and "playable_on_mobile" not in changes:

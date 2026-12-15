@@ -773,7 +773,7 @@ def test_slashless_file_and_preserved_codes(rf):
     assert response.status_code >= 400 and len(response.content) <= 4096
     for status, code in [(401, "download_token_expired"), (410, "license_revoked")]:
         large = JsonResponse({"detail": "x" * 5000, "code": code}, status=status)
-        stream = StreamingHttpResponse([large.content], status=status, content_type="application/json")
+        stream = StreamingHttpResponse([large.content], status=status, content_type=large["Content-Type"])
         for original in (large, stream):
             bounded = download_errors(lambda _, value=original: value)(rf.get(path))
             assert bounded.status_code == status and len(bounded.content) <= 4096

@@ -161,11 +161,12 @@ def media_denial(row: DownloadLicense, *, events=None, files=None) -> str | None
     if events is not None:
         if row.event_id not in events:
             return "unpublished"
-        return rendition_denial(row, events[row.event_id].playable_video(), files)
-    if not scoped_events(row.session.user, client="mobile").filter(pk=row.event_id).exists():
-        return "unpublished"
-    selected = playable_asset_for(row.session.user, asset.event, client="mobile")
-    return rendition_denial(row, selected)
+        selected = events[row.event_id].playable_video()
+    else:
+        if not scoped_events(row.session.user, client="mobile").filter(pk=row.event_id).exists():
+            return "unpublished"
+        selected = playable_asset_for(row.session.user, asset.event, client="mobile")
+    return rendition_denial(row, selected, files)
 
 
 def rendition_denial(row: DownloadLicense, selected: VideoAsset | None, files=None) -> str | None:
