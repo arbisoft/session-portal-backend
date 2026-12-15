@@ -522,6 +522,26 @@ def test_held_delivery_dst(registered, isolated, monkeypatch, scenario):
     assert len(isolated.messages) == 1 and PushDelivery.objects.get().state == "accepted"
 
 
+def test_malformed_dispatch_isolated(registered, isolated):
+    """A missing follow target fails only its delivery in a batch of three."""
+    broken = publish()
+    publish()
+    fan_out()
+    user = registered.family.user
+    tag = TagFactory()
+    NotificationPreference.objects.create(user=user, new_sessions=False, followed=True)
+    FollowState.objects.create(user=user, target_type="tag", target_id=tag.pk, following=True)
+    NotificationDispatch.objects.update(targets={"tag": [tag.pk], "playlist": [], "presenter": []})
+    NotificationDispatch.objects.filter(event=broken).update(targets={"tag": [tag.pk], "playlist": []})
+
+    isolated.drain()
+
+    failed = PushDelivery.objects.get(notification__event=broken)
+    assert failed.state == "failed" and failed.last_error == "unexpected"
+    assert failed.claim is None and failed.lease_until is None
+    assert len(isolated.messages) == PushDelivery.objects.filter(state="accepted").count() == 2
+
+
 @pytest.mark.parametrize("step", ["prepare", "send", "settle"])
 def test_unexpected_claim_failure(registered, isolated, monkeypatch, step):
     """A malformed row cannot delay the rest of the queue or leak its exception."""

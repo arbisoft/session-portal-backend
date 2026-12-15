@@ -305,7 +305,13 @@ def run_locked(claims: list[PushDelivery], step) -> list:
 
 def prepare_batch(rows: list[PushDelivery]) -> list:
     """Keep a failure in one envelope from blocking the other messages."""
-    context = build_prepare_context(rows) if rows else None
+    try:
+        context = build_prepare_context(rows) if rows else None
+    except DatabaseError:
+        raise
+    except Exception:  # pylint: disable=broad-exception-caught
+        logger.exception("Push batch lookups failed, preparing deliveries individually")
+        context = None
     outgoing = []
     for row in rows:
         with isolate(row):
