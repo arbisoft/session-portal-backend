@@ -404,6 +404,10 @@ def test_thumbnail_uses_generated_variants(catalog, settings, review):
     asset.thumbnail.save("poster.png", poster_bytes("PNG"), save=True)
     assert not client.get(OBJECT).data["event"]["thumbnail"]
     generate_thumbnails(asset.pk)
+    call_command("backfill_thumbnails")
+    with patch("events.thumbnails.Image.open") as decode:
+        generate_thumbnails(asset.pk)
+        decode.assert_not_called()
     event = client.get(BASE + "all/").data["results"][0]
     assert set(event["thumbnails"]) == {"w320", "w640", "w1280"}
     receiver = APIClient()
@@ -411,19 +415,23 @@ def test_thumbnail_uses_generated_variants(catalog, settings, review):
     assert "Accept" in detail["Vary"] and ".webp?" in detail.data["event"]["thumbnail"]
     assert receiver.get(event["thumbnail"], HTTP_ACCEPT="image/png").status_code == 406
     for key, url in event["thumbnails"].items():
-        width = int(key[1:])
-        jpeg = receiver.get(url, HTTP_ACCEPT="image/webp;q=0.1,image/jpeg")
-        assert "Accept" in jpeg["Vary"]
-        fallback = receiver.head(url, HTTP_ACCEPT="image/jpeg", HTTP_X_ACCEL_CAPABLE="1")
-        assert fallback["X-Accel-Redirect"].endswith(f"/{width}.jpg")
-        assert jpeg["Content-Type"] == "image/jpeg"
-        assert Image.open(BytesIO(body(jpeg))).size == (width, width * 9 // 16)
-        response = receiver.get(url)
-        assert response.status_code == 200 and response["Content-Type"] == "image/webp"
-        assert Image.open(BytesIO(body(response))).size == (width, width * 9 // 16)
-        accelerated = receiver.get(url, HTTP_X_ACCEL_CAPABLE="1")
-        assert accelerated["X-Accel-Redirect"].startswith("/_protected/media_cors/thumbnails/")
-        assert accelerated["X-Accel-Redirect"].endswith(f"/{width}.webp")
+        check_poster_formats(receiver, url, int(key[1:]))
+
+
+def check_poster_formats(receiver: APIClient, url: str, width: int) -> None:
+    """Check both representations of a single signed path through both serving layers."""
+    jpeg = receiver.get(url, HTTP_ACCEPT="image/webp;q=0.1,image/jpeg")
+    assert "Accept" in jpeg["Vary"]
+    fallback = receiver.head(url, HTTP_ACCEPT="image/jpeg", HTTP_X_ACCEL_CAPABLE="1")
+    assert fallback["X-Accel-Redirect"].endswith(f"/{width}.jpg")
+    assert jpeg["Content-Type"] == "image/jpeg"
+    assert Image.open(BytesIO(body(jpeg))).size == (width, width * 9 // 16)
+    response = receiver.get(url)
+    assert response.status_code == 200 and response["Content-Type"] == "image/webp"
+    assert Image.open(BytesIO(body(response))).size == (width, width * 9 // 16)
+    accelerated = receiver.get(url, HTTP_X_ACCEL_CAPABLE="1")
+    assert accelerated["X-Accel-Redirect"].startswith("/_protected/media_cors/thumbnails/")
+    assert accelerated["X-Accel-Redirect"].endswith(f"/{width}.webp")
 
 
 def test_operator_rename(catalog, settings):

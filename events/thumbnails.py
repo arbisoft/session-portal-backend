@@ -22,6 +22,8 @@ def variant_name(asset: VideoAsset, width: int, extension: str) -> str:
 def generate(asset: VideoAsset) -> None:
     """Publish each complete image by rename, with the primary WebP last."""
     field = asset.thumbnail
+    if all(field.storage.exists(variant_name(asset, width, ext)) for width in WIDTHS for ext in FORMATS):
+        return
     directory = Path(field.storage.path(variant_name(asset, 640, "webp"))).parent
     directory.mkdir(parents=True, exist_ok=True)
     with Image.open(field.path) as image, tempfile.TemporaryDirectory(dir=directory) as work:
