@@ -5,13 +5,20 @@ import logging
 from datetime import datetime, timedelta
 from uuid import UUID
 
+from django.conf import settings
 from django.core.files.storage import FileSystemStorage
 from django.db import transaction
 from django.utils import timezone
 
 from events.grants import safe_name, validate_key
-from events.models import DownloadLicense, MediaRendition, TransferClaim, VideoAsset
-from events.visibility import playable_asset_for, resolve_event_by_slug, scoped_events
+from events.models import DownloadLicense, Event, MediaRendition, TransferClaim, VideoAsset
+from events.visibility import (
+    can_access_catalog,
+    playable_asset_for,
+    playable_assets,
+    resolve_mobile_event,
+    scoped_events,
+)
 from users.config import app_config, version_tuple
 from users.errors import MobileError
 from users.identity import advisory_lock
@@ -30,7 +37,7 @@ def enabled(family: DeviceSession, version: str | None) -> bool:
     )
 
 
-def deadline(family: DeviceSession, now: datetime) -> datetime:
+def deadline(family: DeviceSession, now: datetime, *, request=None) -> datetime:
     """The shorter of the configured term and the remaining attestation window wins."""
     policy = {**default_policy(), **app_config(family.device.platform)["download_policy"]}
     until = min(
@@ -38,7 +45,7 @@ def deadline(family: DeviceSession, now: datetime) -> datetime:
         family.last_attested_at + timedelta(days=policy["offline_grace_days"]),
     )
     if family.expires_hard_at:
-        until = min(until, family.expires_hard_at, reviewer_deadline(family.user))
+        until = min(until, family.expires_hard_at, reviewer_deadline(family.user, request=request))
     return until
 
 
@@ -76,14 +83,14 @@ def variants(asset: VideoAsset):
 
 def options(request, slug: str) -> dict:
     """Distinguish an unplayable source from a source still waiting for encodes."""
-    event = resolve_event_by_slug(slug, request.user, client="mobile", processing=True)
+    event = resolve_mobile_event(request, slug)
     asset = event.playable_video()
     result = {
         "downloadable": False,
         "streamable": bool(asset),
         "reason": None,
         "renditions": [],
-        "offline_valid_until_preview": deadline(request.family, timezone.now()),
+        "offline_valid_until_preview": deadline(request.family, timezone.now(), request=request),
     }
     if not enabled(request.family, request.headers.get("X-App-Version")):
         result["reason"] = "disabled"
@@ -93,6 +100,9 @@ def options(request, slug: str) -> dict:
     else:
         caption = caption_field(asset)
         size = caption.size if caption else 0
+        renditions = list(variants(asset))
+        for row in renditions:
+            row.video_asset = asset
         result["renditions"] = [
             {
                 "id": row.pk,
@@ -101,7 +111,7 @@ def options(request, slug: str) -> dict:
                 "size_bytes": row.size_bytes,
                 "caption_bytes": size,
             }
-            for row in variants(asset)
+            for row in renditions
             if available(row)
         ]
         result["downloadable"] = bool(result["renditions"])
@@ -115,7 +125,11 @@ def lock_family(session: DeviceSession) -> DeviceSession:
     if session.kind == "reviewer":
         advisory_lock("reviewer", session.user_id)
     device = UserDevice.objects.select_for_update().get(pk=session.device_id)
-    family = DeviceSession.objects.select_for_update(of=("self",)).select_related("user").get(pk=session.pk)
+    family = (
+        DeviceSession.objects.select_for_update(of=("self",))
+        .select_related("user", "user__profile")
+        .get(pk=session.pk)
+    )
     family.device = device
     error = family_error(family, timezone.now())
     if error or family.user_id != session.user_id:
@@ -133,7 +147,9 @@ def lock_claim(family: DeviceSession, transfer_id: UUID, state: str) -> Transfer
 def locked_licenses(family: DeviceSession):
     """Scope the lookup before locking so a foreign licence is indistinguishable from a missing one."""
     return (
-        DownloadLicense.objects.select_for_update().filter(session=family, user_id=family.user_id).order_by("pk")
+        DownloadLicense.objects.select_for_update(of=("self",))
+        .filter(session=family, user_id=family.user_id)
+        .order_by("pk")
     )
 
 
@@ -167,9 +183,15 @@ def media_denial(row: DownloadLicense, *, events=None, files=None) -> str | None
             return "unpublished"
         selected = events[row.event_id].playable_video()
     else:
-        if not scoped_events(row.session.user, client="mobile").filter(pk=row.event_id).exists():
+        event = asset.event
+        if (
+            not event
+            or not can_access_catalog(row.session.user, client="mobile")
+            or event.status != Event.EventStatus.PUBLISHED
+            or event.review_only != settings.REVIEW_ENVIRONMENT
+        ):
             return "unpublished"
-        selected = playable_asset_for(row.session.user, asset.event, client="mobile")
+        selected = playable_assets("mobile").filter(event_id=row.event_id).first()
     return rendition_denial(row, selected, files)
 
 
@@ -204,6 +226,8 @@ def create_license(family: DeviceSession, data: dict, version: str | None) -> Do
     event = scoped_events(family.user, client="mobile").select_for_update().filter(pk=data["event_id"]).first()
     asset = playable_asset_for(family.user, event, client="mobile") if event else None
     rendition = variants(asset).filter(pk=data["rendition_id"]).first() if asset else None
+    if rendition:
+        rendition.video_asset = asset
     if not rendition or not available(rendition):
         raise MobileError("not_found", 404)
     if not enabled(family, version):
@@ -212,6 +236,7 @@ def create_license(family: DeviceSession, data: dict, version: str | None) -> Do
     until = deadline(family, now)
     if until <= now:
         raise MobileError("reattest_required", 401)
+    asset.event = event
     return DownloadLicense.objects.create(
         user=family.user,
         session=family,
@@ -236,11 +261,17 @@ def reserve(session: DeviceSession, data: dict, version: str | None) -> tuple[Do
     fingerprint = hashlib.sha256(f"{data['event_id']}:{data['rendition_id']}".encode()).hexdigest()
     if claim.request_hash and fingerprint != claim.request_hash:
         raise MobileError("idempotency_conflict", 409)
-    row = locked_licenses(family).filter(transfer_id=claim.transfer_id).first()
+    row = (
+        locked_licenses(family)
+        .select_related("video_asset__event", "rendition__video_asset")
+        .filter(transfer_id=claim.transfer_id)
+        .first()
+    )
     created = row is None and claim.state == "issuing"
     if created:
         row = create_license(family, data, version)
     else:
+        row.session = family
         require_live(row, replay=True)
         if (row.event_id, row.rendition_id) != (data["event_id"], data["rendition_id"]):
             raise MobileError("idempotency_conflict", 409)

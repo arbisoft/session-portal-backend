@@ -237,9 +237,13 @@ class UserSearchView(ListAPIView):
         q = self.request.query_params.get('q', '').strip()
         if not q:
             return user_model.objects.none()
-        return user_model.objects.filter(
-            Q(first_name__icontains=q) | Q(last_name__icontains=q) | Q(email__icontains=q)
-        ).order_by('first_name')[:20]
+        return (
+            user_model.objects.filter(
+                Q(first_name__icontains=q) | Q(last_name__icontains=q) | Q(email__icontains=q)
+            )
+            .only("id", "first_name", "last_name", "email")
+            .order_by("first_name")[:20]
+        )
 
 
 class CurrentUserView(RetrieveAPIView):

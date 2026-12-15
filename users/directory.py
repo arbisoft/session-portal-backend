@@ -150,7 +150,7 @@ def lock_accounts(affected):
     links = linked_users().select_for_update(of=("self",)).filter(sub__in=affected).order_by("pk")
     if dict(links.values_list("sub", "user_id")) != affected:
         raise Uncertain("identity_changed")
-    users = User.objects.select_for_update().filter(pk__in=ids, is_active=True).order_by("pk")
+    users = User.objects.select_for_update().filter(pk__in=ids, is_active=True).only("pk").order_by("pk")
     if len(list(users)) != len(ids) or sessions.exclude(device_id__in=locked_devices).exists():
         raise Uncertain("concurrent_login")
     # Bypass the normal post-save callback because revocation belongs inside this transaction.
@@ -166,7 +166,7 @@ def apply_snapshot(run, snapshot, deleted, links):
     run = DirectoryRun.objects.select_for_update().get(pk=run.pk)
     if run.status != "running":
         raise Uncertain("closed_run")
-    previous = completed(run.customer).first()
+    previous = completed(run.customer).only("pk", "population", "started_at").first()
     if previous and previous.pk > run.pk:
         raise Uncertain("superseded")
     if run.started_at < timezone.now() - timedelta(hours=1):

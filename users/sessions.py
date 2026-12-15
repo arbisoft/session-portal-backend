@@ -165,7 +165,12 @@ def lock_for_login(metadata, secret, reviewer):
             devices[key] = device
         else:
             devices[key] = UserDevice.objects.select_for_update().get(pk=key)
-    rows = list(DeviceSession.objects.select_for_update().filter(device_id__in=ids).order_by("id"))
+    rows = list(
+        DeviceSession.objects.select_for_update(of=("self",))
+        .select_related("user", "user__profile")
+        .filter(device_id__in=ids)
+        .order_by("id")
+    )
     for row in rows:
         row.device = devices[row.device_id]
     return devices[did], rows

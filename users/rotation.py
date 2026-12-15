@@ -19,8 +19,10 @@ def locked_family(payload, secret=None):
         device = UserDevice.objects.select_for_update().get(pk=payload["did"])
         if secret is not None and not secrets.compare_digest(secret, device.installation_secret_hash):
             raise MobileError("installation_mismatch", 409)
-        family = DeviceSession.objects.select_for_update().get(
-            pk=payload["fam"], user_id=payload["uid"], device=device
+        family = (
+            DeviceSession.objects.select_for_update(of=("self",))
+            .select_related("user", "user__profile")
+            .get(pk=payload["fam"], user_id=payload["uid"], device=device)
         )
     except (DeviceSession.DoesNotExist, UserDevice.DoesNotExist) as exc:
         raise MobileError("token_invalid") from exc
@@ -143,7 +145,12 @@ def logout(*, payload=None, session_id=None, revoke_credential=None):
         family = None
         if did:
             device = UserDevice.objects.select_for_update().filter(pk=did).first()
-            family = DeviceSession.objects.select_for_update().filter(pk=session_id, device=device).first()
+            family = (
+                DeviceSession.objects.select_for_update(of=("self",))
+                .select_related("user", "user__profile")
+                .filter(pk=session_id, device=device)
+                .first()
+            )
             if family:
                 family.device = device
         expected = family.revoke_credential_hash if family else "0" * 64

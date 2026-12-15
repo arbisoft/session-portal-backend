@@ -8,9 +8,8 @@ from rest_framework.request import Request
 from django.db import connection, transaction
 
 from events.grants import verify
-from events.models import DownloadLicense
+from events.models import DownloadLicense, EventSlugAlias
 from events.services.downloads import require_live
-from events.visibility import authorize_grant
 from users.errors import MobileError
 from users.tokens import as_time
 
@@ -34,6 +33,7 @@ def authenticate_download(request: Request, view) -> tuple:
         DownloadLicense.objects.select_related(
             "session__device",
             "session__user",
+            "session__user__profile",
             "video_asset__event",
             "rendition__video_asset",
         )
@@ -45,16 +45,35 @@ def authenticate_download(request: Request, view) -> tuple:
         .first()
     )
     require_live(row)
-    if row.rendition_id != grant["rendition"]:
+    asset = row.video_asset
+    event = asset.event
+    expected = (
+        "mobile",
+        grant["rendition"],
+        grant["event"],
+        grant["visibility"],
+        grant["asset"],
+        grant["association"],
+        grant["media"],
+    )
+    actual = (
+        grant["client"],
+        row.rendition_id,
+        event.pk,
+        event.visibility_version,
+        asset.pk,
+        str(asset.association_id),
+        asset.media_version,
+    )
+    if actual != expected:
         raise MobileError("download_token_expired", 401)
-    try:
-        user, request.granted_asset = authorize_grant(
-            grant, view.kwargs.get("event_slug", row.video_asset.event.slug)
-        )
-    except MobileError as exc:
-        raise MobileError("download_token_expired", 401) from exc
+    if slug := view.kwargs.get("event_slug"):
+        claim = EventSlugAlias.objects.filter(pk=slug).values_list("kind", "event_id").first()
+        if not claim or claim[0] not in ("alias", "canonical") or claim[1] != event.pk:
+            raise MobileError("download_token_expired", 401)
+    request.granted_asset = asset
     request.download = row
-    return user, grant
+    return row.session.user, grant
 
 
 def attempt_id(request: Request) -> UUID | None:

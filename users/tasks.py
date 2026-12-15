@@ -33,7 +33,7 @@ def expire_stale_sessions():
     for pk, did in stale.values_list("pk", "device_id").iterator():
         with transaction.atomic():
             device = UserDevice.objects.select_for_update().get(pk=did)
-            family = stale.select_for_update().filter(pk=pk).first()
+            family = stale.select_for_update(of=("self",)).select_related("user", "user__profile").filter(pk=pk).first()
             if family:
                 family.device = device
                 now = timezone.now()

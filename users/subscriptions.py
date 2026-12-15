@@ -37,10 +37,16 @@ def settings_data(prefs):
 
 def target_names(user, kind, ids):
     """Resolve names only within the caller's visible mobile catalog."""
+    if not ids:
+        return {}
     events = visible_events_for(user, client="mobile")
     model = TARGETS[kind]
     if model is User:
-        people = model.objects.filter(pk__in=ids, events_presented__in=events).distinct()
+        people = (
+            model.objects.filter(pk__in=ids, events_presented__in=events)
+            .only("id", "first_name", "last_name")
+            .distinct()
+        )
         return {person.pk: person.get_full_name() or "Presenter" for person in people}
     return dict(model.objects.filter(pk__in=ids, events__in=events).values_list("pk", "name"))
 

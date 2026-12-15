@@ -4,13 +4,13 @@ from datetime import datetime
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import F, Q
+from django.db.models import F, Prefetch, Q
 from django.utils import timezone
 
 from events.models import DownloadLicense
 from events.services.downloads import deadline, denial, lock_family, locked_licenses
 from events.services.licenses import REVIEW_LIMIT, live_review_licenses
-from events.visibility import cards, scoped_events
+from events.visibility import playable_assets, scoped_events
 from users.errors import MobileError
 from users.models import DeviceSession
 
@@ -69,7 +69,10 @@ class ValidationPage:
         if self.until <= self.now:
             raise MobileError("reattest_required", 401)
         scoped = scoped_events(family.user, client="mobile").filter(pk__in={row.event_id for row in rows})
-        self.events = {event.pk: event for event in cards(scoped, "mobile")}
+        self.events = {
+            event.pk: event
+            for event in scoped.prefetch_related(Prefetch("videos", queryset=playable_assets("mobile")))
+        }
         self.files = {}
         self.changed = {}
         self.slots = None
@@ -115,11 +118,15 @@ def validate_page(session: DeviceSession, items: list[dict]) -> list[dict]:
         return []
     family = lock_family(session)
     rows = (
-        locked_licenses(family).select_for_update(of=("self",))
+        locked_licenses(family)
         .filter(pk__in=[item["license_id"] for item in items])
-        .select_related("session", "user", "video_asset__event", "rendition")
+        .select_related("video_asset__event", "rendition")
     )
-    by_id = {row.pk: row for row in rows}
+    by_id = {}
+    for row in rows:
+        row.session = family
+        row.user = family.user
+        by_id[row.pk] = row
     page = ValidationPage(family, list(by_id.values()))
     results = [None] * len(items)
     for index, item in sorted(enumerate(items), key=lambda pair: pair[1]["license_id"]):
@@ -132,7 +139,10 @@ def validate_page(session: DeviceSession, items: list[dict]) -> list[dict]:
 def reconcile_one(pk: UUID) -> bool:
     """Never extend an entitlement or advance its validation watermark during a sweep."""
     row = (
-        DownloadLicense.objects.select_for_update(skip_locked=True)
+        DownloadLicense.objects.select_for_update(of=("self",), skip_locked=True)
+        .select_related(
+            "session__device", "session__user", "session__user__profile", "video_asset__event", "rendition__video_asset"
+        )
         .filter(
             pk=pk,
             revoked_at=None,

@@ -6,7 +6,7 @@ from django.db.models import OuterRef, Prefetch
 from django.utils import timezone
 
 from events.models import ProgressMutationReceipt, WatchProgress, WatchProgressSession
-from events.visibility import cards, client_for, playable_assets, visible_events_for
+from events.visibility import cards, client_for, playable_assets, scoped_events, visible_events_for
 from users.errors import MobileError
 from users.identity import advisory_lock
 from users.models import MobileAppConfig
@@ -59,7 +59,7 @@ def resume(request, asset):
 def in_progress(request):
     """Filter the current playable association before paginating."""
     client = client_for(request)
-    visible = visible_events_for(request.user, client=client)
+    visible = visible_events_for(request.user, client=client, request=request)
     current = playable_assets(client).filter(event_id=OuterRef("event_id"))
     return (
         WatchProgress.objects.filter(
@@ -87,11 +87,11 @@ def lock_asset(request, data):
             [data["event_id"], data["asset_id"]],
         )
         locked = cursor.fetchone()
-    event = visible_events_for(request.user, client=client).filter(pk=data["event_id"]).first()
-    if not event:
+    event = scoped_events(request.user, client=client, request=request).filter(pk=data["event_id"]).only("pk").first()
+    asset = playable_assets(client).filter(event_id=event.pk).first() if event else None
+    if not event or not asset:
         raise MobileError("not_found", 404)
-    asset = playable_assets(client).filter(event=event).first()
-    if not locked or not asset or (asset.pk, asset.media_version) != (data["asset_id"], data["media_version"]):
+    if not locked or (asset.pk, asset.media_version) != (data["asset_id"], data["media_version"]):
         raise MobileError("media_changed", 409)
     return asset
 
@@ -145,7 +145,7 @@ def record(request, data):
         raise MobileError("revision_conflict", 409, canonical=snapshot(row))
     advance(row, data)
     session.highest_sequence = data["sequence"]
-    session.save()
+    session.save(update_fields=["highest_sequence", "updated_at"])
     response = {**snapshot(row), "mutation_id": str(mutation)}
     ProgressMutationReceipt.objects.create(
         user=user, mutation_id=mutation, request_hash=digest, response_json=response

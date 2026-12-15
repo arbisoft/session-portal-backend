@@ -36,7 +36,22 @@ def active_families(now):
 
 def devices_for(caller):
     """Present installation metadata without credentials or delivery addresses."""
-    rows = active_families(timezone.now()).filter(user_id=caller.user_id).select_related("device")
+    rows = (
+        active_families(timezone.now())
+        .filter(user_id=caller.user_id)
+        .select_related("device")
+        .only(
+            "id",
+            "device_id",
+            "created",
+            "last_seen_at",
+            "device__platform",
+            "device__model",
+            "device__app_version",
+            "device__os_version",
+            "device__last_seen_at",
+        )
+    )
     return [
         {
             "device_id": row.device_id,
@@ -73,7 +88,12 @@ def locked_devices(ids, caller):
     """Lock installations then their active families, and authenticate again after waiting."""
     devices = {dev.pk: dev for dev in UserDevice.objects.select_for_update().filter(pk__in=ids).order_by("pk")}
     active = {dev.active_session_id for dev in devices.values()} - {None}
-    for family in DeviceSession.objects.select_for_update().filter(pk__in=active).order_by("pk"):
+    for family in (
+        DeviceSession.objects.select_for_update(of=("self",))
+        .select_related("user", "user__profile")
+        .filter(pk__in=active)
+        .order_by("pk")
+    ):
         family.device = devices[family.device_id]
         family.device.active_session = family
     device = devices.get(caller.device_id)

@@ -49,7 +49,7 @@ class CurrentUserSerializer(UserSearchSerializer):
     def get_unread_notifications(self, user) -> int:
         """Count only unread rows still visible to this principal."""
         request = self.context.get("request")
-        return unread(user, client_for(request) if request else "mobile")
+        return unread(user, client_for(request) if request else "mobile", request=request)
 
 
 class DeviceSerializer(serializers.Serializer):
