@@ -41,6 +41,6 @@ urlpatterns = [
     path('api/v1/events/', include('events.v1.urls')),
 ]
 
-if settings.DEBUG:
+if settings.DEBUG and not settings.PROTECTED_MEDIA:
     for public_dir in PUBLIC_MEDIA_DIRS:
         urlpatterns += static(f'{settings.MEDIA_URL}{public_dir}/', document_root=settings.MEDIA_ROOT / public_dir)

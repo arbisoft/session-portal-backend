@@ -1,6 +1,7 @@
 """Keep user data out of exception emails, application logs and telemetry."""
 
 import logging
+import re
 
 from django.views.debug import SafeExceptionReporterFilter, ExceptionReporter
 
@@ -13,7 +14,11 @@ class SafeLog(logging.Filter):
         elif record.name == "asp_api":
             # Only event categories and non-sensitive numeric/UUID identifiers belong in logs.
             template = str(record.msg)
-            if any(
+            generated_part = re.fullmatch(
+                r"upload_orphan_remove_failed file=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}[.]part",
+                record.getMessage(),
+            )
+            if not generated_part and any(
                 word in template.lower()
                 for word in (
                     "file=",
