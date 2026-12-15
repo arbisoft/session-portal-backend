@@ -29,8 +29,8 @@ def fake_ffmpeg(duration):
 
     module = MagicMock()
     module.Error = ffmpeg.Error
-    module.probe.return_value = {'format': {'duration': str(duration),'format_name':'mp4'},
-                                 'streams':[{'index':0,'codec_type':'video','codec_name':'h264','pix_fmt':'yuv420p'}]}
+    module.probe.return_value = {'format': {'duration': str(duration), 'format_name': 'mp4'},
+                                 'streams': [{'index': 0, 'codec_type': 'video', 'codec_name': 'h264', 'pix_fmt': 'yuv420p'}]}
     module.input.return_value.output.side_effect = output
     return module
 
@@ -154,7 +154,7 @@ class TestIncrementViewCountAPI:
 
     def test_increment_query_budget(self, user_client, django_assert_num_queries):
         """ One update resolves and increments the asset, one read returns the new value """
-        video_asset = VideoAssetFactory(event=EventFactory(slug='talk'),video_file='talk.mp4')
+        video_asset = VideoAssetFactory(event=EventFactory(slug='talk'), video_file='talk.mp4')
         VideoAssetFactory(event=EventFactory(slug='talk'))
 
         with django_assert_num_queries(7):
@@ -633,4 +633,4 @@ class TestOpenAPISchema:
 @pytest.fixture(autouse=True)
 def mock_mp4_layout(monkeypatch):
     """These tests use synthetic bytes and mocked probes."""
-    monkeypatch.setattr('events.media.fast_start',lambda path: True)
+    monkeypatch.setattr('events.media.fast_start', lambda path: True)

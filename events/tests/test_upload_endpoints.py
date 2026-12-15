@@ -387,4 +387,4 @@ class TestUnfinishedUploadList:
 @pytest.fixture(autouse=True)
 def mock_mp4_layout(monkeypatch):
     """These tests use synthetic bytes and mocked probes."""
-    monkeypatch.setattr('events.media.fast_start',lambda path: True)
+    monkeypatch.setattr('events.media.fast_start', lambda path: True)

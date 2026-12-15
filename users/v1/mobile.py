@@ -31,10 +31,17 @@ class PairSerializer(serializers.Serializer):
     refresh_expires_at = serializers.DateTimeField()
 
 
+class LoginProfileSerializer(CurrentUserSerializer):
+    role = serializers.CharField()
+
+    class Meta(CurrentUserSerializer.Meta):
+        fields = CurrentUserSerializer.Meta.fields + ("role",)
+
+
 class LoginResponseSerializer(PairSerializer):
     session_id = serializers.UUIDField()
     revoke_credential = serializers.CharField()
-    user = CurrentUserSerializer()
+    user = LoginProfileSerializer()
     device = inline_serializer(
         "RegistrationSnapshot",
         dict(

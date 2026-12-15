@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 import tempfile
@@ -92,14 +93,14 @@ def download_google_drive_video(video_asset_id, drive_link):
         return True
 
     except VideoAsset.DoesNotExist:
-        print(f"VideoAsset {video_asset_id} does not exist")
-    except requests.exceptions.RequestException as e:
-        print(f"Error downloading file: {e}")
-    except (ValueError, TranscodeError) as e:
-        print(f"Error processing file: {e}")
-
-    print(f"Failed to process VideoAsset ID: {video_asset_id}")
-    change_asset(video_asset_id, expected={"status": "PROCESSING"}, status=VideoAsset.VideoStatus.FAILED)
+        return False
+    except (requests.exceptions.RequestException, ValueError, TranscodeError):
+        logging.getLogger("asp_api").error("Drive import failed asset=%s", video_asset_id)
+    change_asset(
+        video_asset_id,
+        expected={"status": "PROCESSING", "media_version": video_asset.media_version},
+        status=VideoAsset.VideoStatus.FAILED,
+    )
     return False
 
 

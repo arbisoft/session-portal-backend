@@ -15,9 +15,10 @@ from events.visibility import playable_assets, visible_events_for
 
 
 def published(**kwargs):
-    event=EventFactory(**kwargs)
-    VideoAssetFactory(event=event,video_file='talk.mp4')
+    event = EventFactory(**kwargs)
+    VideoAssetFactory(event=event, video_file='talk.mp4')
     return event
+
 
 fake = Faker()
 User = get_user_model()
@@ -31,15 +32,15 @@ class TestEventsAPI:
         """ Test listing all events """
         events = [EventFactory() for _ in range(3)]
         for event in events:
-            VideoAssetFactory(event=event,video_file="talk.mp4")
+            VideoAssetFactory(event=event, video_file="talk.mp4")
         response = user_client.get(reverse("events-list"))
         assert response.status_code == status.HTTP_200_OK
         assert len(response.data["results"]) == 3
 
     def test_event_with_several_videos_is_listed_once(self, user_client):
         """ Joining on videos used to repeat an event once per video and inflate the page count """
-        VideoAssetFactory.create_batch(3, event=EventFactory(slug='multi'),video_file='talk.mp4')
-        VideoAssetFactory(event=EventFactory(slug='single'),video_file='talk.mp4')
+        VideoAssetFactory.create_batch(3, event=EventFactory(slug='multi'), video_file='talk.mp4')
+        VideoAssetFactory(event=EventFactory(slug='single'), video_file='talk.mp4')
 
         response = user_client.get(reverse("events-list"))
 
@@ -67,7 +68,7 @@ class TestEventsAPI:
         """ Nothing to play means no thumbnail, duration or stream path """
         VideoAssetFactory(event=EventFactory(slug='talk'), duration=10)
 
-        assert user_client.get(reverse("events-list")).data["results"]==[]
+        assert user_client.get(reverse("events-list")).data["results"] == []
 
     def test_list_events_with_and_without_videoasset(self, user_client):
         """ Test that /events/all returns only events with linked VideoAssets """
@@ -78,7 +79,7 @@ class TestEventsAPI:
         # Create 3 events and attach video assets
         events_with_video = [EventFactory() for _ in range(3)]
         for event in events_with_video:
-            VideoAssetFactory(event=event,video_file="talk.mp4")
+            VideoAssetFactory(event=event, video_file="talk.mp4")
 
         response = user_client.get(reverse("events-list"))  # Replace with actual route name if different
 
@@ -241,7 +242,8 @@ class TestEventsAPI:
         shares_tags_and_presenter.tags.add(*tags)
         shares_tags_and_presenter.presenters.add(presenter)
 
-        relevance = {e.id: e.relevance for e in get_similar_events(event,visible_events_for(event.creator,client="web"))}
+        relevance = {e.id: e.relevance for e in get_similar_events(
+            event, visible_events_for(event.creator, client="web"))}
         assert relevance == {shares_all.id: 10, shares_playlists.id: 6, shares_tags_and_presenter.id: 4}
 
         response = user_client.get(reverse("recommendation", args=[event.slug]))
@@ -262,7 +264,8 @@ class TestEventsAPI:
         newer_tags = published(event_time=now - timezone.timedelta(days=1))
         newer_tags.tags.add(*tags)
 
-        relevance = {e.id: e.relevance for e in get_similar_events(event,visible_events_for(event.creator,client="web"))}
+        relevance = {e.id: e.relevance for e in get_similar_events(
+            event, visible_events_for(event.creator, client="web"))}
         assert relevance == {older_playlist.id: 3, newer_tags.id: 3}
 
         response = user_client.get(reverse("recommendation", args=[event.slug]))
@@ -341,18 +344,18 @@ class TestEventVideosOrdering:
     """ Test cases for the lookup shared by the detail and view count endpoints """
 
     def test_collision_does_not_share_assets(self):
-        first=published(slug='talk')
-        second=published(slug='talk')
-        assert first.slug!=second.slug
-        assert list(playable_assets('web').filter(event__slug='talk'))==[first.videos.get()]
+        first = published(slug='talk')
+        second = published(slug='talk')
+        assert first.slug != second.slug
+        assert list(playable_assets('web').filter(event__slug='talk')) == [first.videos.get()]
 
-    @pytest.mark.parametrize('route',['recommendation','video-asset-detail','video-asset-stream'])
-    def test_ambiguous_claim(self,user_client,route):
+    @pytest.mark.parametrize('route', ['recommendation', 'video-asset-detail', 'video-asset-stream'])
+    def test_ambiguous_claim(self, user_client, route):
         from events.models import EventSlugAlias
-        EventSlugAlias.objects.create(slug='dup',kind='ambiguous')
-        response=user_client.get(reverse(route,args=['dup']))
-        assert response.status_code==409
-        assert response.data['code']=='ambiguous_slug'
+        EventSlugAlias.objects.create(slug='dup', kind='ambiguous')
+        response = user_client.get(reverse(route, args=['dup']))
+        assert response.status_code == 409
+        assert response.data['code'] == 'ambiguous_slug'
 
 
 @pytest.mark.django_db

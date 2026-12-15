@@ -332,3 +332,16 @@ CELERY_BEAT_SCHEDULE.update({
     'flushexpiredtokens': {'task': 'users.tasks.prune_credentials', 'schedule': 86400},
 })
 PROTECTED_MEDIA = REVIEW_ENVIRONMENT or os.getenv('PROTECTED_MEDIA') == '1'
+DEFAULT_EXCEPTION_REPORTER_FILTER = 'arbisoft_sessions_portal.privacy.PrivateReporterFilter'
+DEFAULT_EXCEPTION_REPORTER = 'arbisoft_sessions_portal.privacy.PrivateReporter'
+LOGGING.setdefault('filters', {})['safe'] = {'()': 'arbisoft_sessions_portal.privacy.SafeLog'}
+for handler in LOGGING.get('handlers', {}).values():
+    handler.setdefault('filters', []).insert(0, 'safe')
+
+SPECTACULAR_SETTINGS = {
+    'ENUM_NAME_OVERRIDES': {
+        'VideoStatus': 'events.models.VideoAsset.VideoStatus',
+        'UploadStatus': 'events.models.UploadSession.UploadStatus',
+        'EventStatus': 'events.models.Event.EventStatus',
+    }
+}

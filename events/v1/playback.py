@@ -18,120 +18,142 @@ from users.tokens import MobileJWTAuthentication, WebJWTAuthentication
 
 
 class PlaybackSerializer(serializers.Serializer):
-    event_id=serializers.IntegerField()
-    video_id=serializers.IntegerField()
-    media_version=serializers.IntegerField()
-    duration_s=serializers.IntegerField()
-    view_count=serializers.IntegerField()
-    stream=serializers.DictField()
-    captions=serializers.ListField()
-    hls=serializers.DictField(allow_null=True)
+    event_id = serializers.IntegerField()
+    video_id = serializers.IntegerField()
+    media_version = serializers.IntegerField()
+    duration_s = serializers.IntegerField()
+    view_count = serializers.IntegerField()
+    stream = serializers.DictField()
+    captions = serializers.ListField()
+    hls = serializers.DictField(allow_null=True)
 
 
 class PlaybackView(APIView):
-    authentication_classes=[MobileJWTAuthentication]
-    throttle_classes=[PlaybackThrottle]
-    http_method_names=['get']
-    mobile_api=True
+    authentication_classes = [MobileJWTAuthentication]
+    throttle_classes = [PlaybackThrottle]
+    http_method_names = ["get"]
+    mobile_api = True
 
     @extend_schema(responses=PlaybackSerializer)
-    def get(self,request,event_slug):
-        asset=resolve_asset(request,event_slug)
-        path,expires=issue(request,asset,'stream','stream/')
-        caption=caption_url(request,asset)
-        return Response(dict(event_id=asset.event_id, video_id=asset.pk,media_version=asset.media_version,
-            duration_s=asset.duration,view_count=asset.view_count,hls=None,
-            stream=dict(type='mp4',content_type=video_playback_type(asset.video_file.name),
-                        url=settings.PUBLIC_API_ORIGIN+path,expires_at=expires),
-            captions=[dict(lang='en',label='English',url=caption)] if caption else []),
-            headers={'Cache-Control':'private, no-store'})
+    def get(self, request, event_slug):
+        asset = resolve_asset(request, event_slug)
+        path, expires = issue(request, asset, "stream", "stream/")
+        caption = caption_url(request, asset)
+        return Response(
+            dict(
+                event_id=asset.event_id,
+                video_id=asset.pk,
+                media_version=asset.media_version,
+                duration_s=asset.duration,
+                view_count=asset.view_count,
+                hls=None,
+                stream=dict(
+                    type="mp4",
+                    content_type=video_playback_type(asset.video_file.name),
+                    url=settings.PUBLIC_API_ORIGIN + path,
+                    expires_at=expires,
+                ),
+                captions=[dict(lang="en", label="English", url=caption)] if caption else [],
+            ),
+            headers={"Cache-Control": "private, no-store"},
+        )
 
 
 class MediaAuthentication(WebJWTAuthentication):
-    def authenticate(self,request):
-        if request.method=='OPTIONS':
+    def authenticate(self, request):
+        if request.method == "OPTIONS":
             return None
-        view=request.parser_context['view']
-        if 'st' not in request.query_params and view.purpose=='stream':
+        view = request.parser_context["view"]
+        if "st" not in request.query_params and view.purpose == "stream":
             return super().authenticate(request)
-        if ('Authorization' in request.headers or set(request.query_params)!={'st'}
-            or len(request.query_params.getlist('st'))!=1):
-            raise MobileError('token_invalid')
-        selector=view.selector(**view.kwargs)
-        grant=verify(request.query_params['st'],view.purpose,selector)
-        user,request.granted_asset=authorize_grant(grant,view.kwargs['event_slug'])
-        return user,grant
+        if (
+            "Authorization" in request.headers
+            or set(request.query_params) != {"st"}
+            or len(request.query_params.getlist("st")) != 1
+        ):
+            raise MobileError("token_invalid")
+        selector = view.selector(**view.kwargs)
+        grant = verify(request.query_params["st"], view.purpose, selector)
+        user, request.granted_asset = authorize_grant(grant, view.kwargs["event_slug"])
+        return user, grant
 
 
 class MediaView(APIView):
-    authentication_classes=[MediaAuthentication]
-    content_negotiation_class=IgnoreClientContentNegotiation
-    http_method_names=['get','head','options']
-    mobile_api=True
-    purpose='stream'
-    directory='videos'
+    authentication_classes = [MediaAuthentication]
+    content_negotiation_class = IgnoreClientContentNegotiation
+    http_method_names = ["get", "head", "options"]
+    mobile_api = True
+    purpose = "stream"
+    directory = "videos"
 
     def get_permissions(self):
-        return [] if self.request.method=='OPTIONS' else super().get_permissions()
+        return [] if self.request.method == "OPTIONS" else super().get_permissions()
 
-    def selector(self,**kwargs):
-        return 'stream/'
+    def selector(self, **kwargs):
+        return "stream/"
 
-    def options(self,request,*args,**kwargs):
-        return HttpResponse(status=204,headers={'Access-Control-Allow-Origin':'*',
-            'Access-Control-Allow-Methods':'GET, HEAD, OPTIONS','Access-Control-Allow-Headers':'Range, If-Range',
-            'Access-Control-Max-Age':'86400'})
+    def options(self, request, *args, **kwargs):
+        return HttpResponse(
+            status=204,
+            headers={
+                "Access-Control-Allow-Origin": "*",
+                "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+                "Access-Control-Allow-Headers": "Range, If-Range",
+                "Access-Control-Max-Age": "86400",
+            },
+        )
 
-    def file(self,asset,**kwargs):
+    def file(self, asset, **kwargs):
         return asset.video_file
 
-    def get(self,request,event_slug,**kwargs):
-        grant=getattr(request,'granted_asset',None)
-        asset=grant or resolve_asset(request,event_slug)
-        field=self.file(asset,**kwargs)
-        name=safe_name(field.storage,field.name)
-        if settings.MEDIA_SERVE_MODE=='xaccel' and request.headers.get('X-Accel-Capable')=='1':
-            root='media_cors' if grant else 'media'
-            response=HttpResponse(content_type=mimetypes.guess_type(name)[0] or 'application/octet-stream')
-            response['X-Accel-Redirect']=f'/_protected/{root}/{self.directory}/{name}'
+    def get(self, request, event_slug, **kwargs):
+        grant = getattr(request, "granted_asset", None)
+        asset = grant or resolve_asset(request, event_slug)
+        field = self.file(asset, **kwargs)
+        name = safe_name(field.storage, field.name)
+        if settings.MEDIA_SERVE_MODE == "xaccel" and request.headers.get("X-Accel-Capable") == "1":
+            root = "media_cors" if grant else "media"
+            response = HttpResponse(content_type=mimetypes.guess_type(name)[0] or "application/octet-stream")
+            response["X-Accel-Redirect"] = f"/_protected/{root}/{self.directory}/{name}"
         else:
-            response=stream_file_field(request,field)
+            response = stream_file_field(request, field)
         if grant:
-            response['Access-Control-Allow-Origin']='*'
-            response['Access-Control-Expose-Headers']='Content-Length, Content-Range, Accept-Ranges'
+            response["Access-Control-Allow-Origin"] = "*"
+            response["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, Accept-Ranges"
         return response
 
-    def finalize_response(self,*args,**kwargs):
-        response=super().finalize_response(*args,**kwargs)
-        response['Cache-Control']='private, no-store'
-        response['X-Content-Type-Options']='nosniff'
+    def finalize_response(self, *args, **kwargs):
+        response = super().finalize_response(*args, **kwargs)
+        response["Cache-Control"] = "private, no-store"
+        response["X-Content-Type-Options"] = "nosniff"
         return response
 
 
 @extend_schema(responses=OpenApiTypes.BINARY)
 class CaptionView(MediaView):
-    purpose='caption'
-    directory='captions'
+    purpose = "caption"
+    directory = "captions"
 
-    def selector(self,lang,**kwargs):
-        return f'captions/{lang}.vtt'
+    def selector(self, lang, **kwargs):
+        return f"captions/{lang}.vtt"
 
-    def file(self,asset,lang):
-        if lang!='en' or not asset.captions_file or not asset.captions_file.name.lower().endswith('.vtt'):
-            raise MobileError('not_found',404)
+    def file(self, asset, lang):
+        if lang != "en" or not asset.captions_file or not asset.captions_file.name.lower().endswith(".vtt"):
+            raise MobileError("not_found", 404)
         return asset.captions_file
 
 
 @extend_schema(responses=OpenApiTypes.BINARY)
 class ThumbnailView(MediaView):
-    purpose='thumb'
-    directory='thumbnails'
+    purpose = "thumb"
+    directory = "thumbnails"
 
-    def selector(self,width,ext,**kwargs):
-        return f'thumbnail/{width}.{ext}'
+    def selector(self, width, ext, **kwargs):
+        return f"thumbnail/{width}.{ext}"
 
-    def file(self,asset,width,ext):
+    def file(self, asset, width, ext):
         if not asset.thumbnail:
-            raise MobileError('not_found',404)
-        return VideoAsset.thumbnail.field.attr_class(asset,VideoAsset.thumbnail.field,
-            f'{asset.pk}/{asset.media_version}/{width}.{ext}')
+            raise MobileError("not_found", 404)
+        return VideoAsset.thumbnail.field.attr_class(
+            asset, VideoAsset.thumbnail.field, f"{asset.pk}/{asset.media_version}/{width}.{ext}"
+        )

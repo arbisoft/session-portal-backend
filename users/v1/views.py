@@ -158,7 +158,8 @@ class LoginWithEmailView(APIView):
                                 "example": "Doe"
                             },
                             "avatar": {
-                                "type": ["string", "null"],
+                                "type": "string",
+                                "nullable": True,
                                 "format": "uri",
                                 "example": None,
                                 "description": "User avatar URL, can be null"

@@ -21,6 +21,9 @@ def api_error(exc, context):
         if "retry_after" in exc.extra:
             response["Retry-After"] = str(exc.extra["retry_after"])
     elif getattr(context["view"], "mobile_api", False):
+        if isinstance(response.data, dict) and "code" in response.data:
+            response.data = {key: response.data[key] for key in ("detail", "code")}
+            return response
         detail = getattr(exc, "detail", None)
         response.data = dict(
             detail=str(detail) if isinstance(detail, str) else "Invalid request.",

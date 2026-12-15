@@ -350,11 +350,11 @@ class TestFinalizationFileCleanup:
         video = media_storage / 'video_file' / f'{session.id}.mp4'
 
         def fail_after_thumbnail(session, storage_name):
-            asset=VideoAsset.create_with_status(session.filename,storage_name)
-            asset.status=VideoAsset.VideoStatus.FAILED
+            asset = VideoAsset.create_with_status(session.filename, storage_name)
+            asset.status = VideoAsset.VideoStatus.FAILED
             return asset
 
-        with patch('events.media.ffmpeg',fake_ffmpeg(90)), patch.object(uploads,'_create_asset',fail_after_thumbnail), \
+        with patch('events.media.ffmpeg', fake_ffmpeg(90)), patch.object(uploads, '_create_asset', fail_after_thumbnail), \
                 django_capture_on_commit_callbacks() as callbacks:
             result = finalize_session(session.id)
 
@@ -625,4 +625,4 @@ class TestFinalizationHoldsNoTransaction:
 @pytest.fixture(autouse=True)
 def mock_mp4_layout(monkeypatch):
     """These tests use synthetic bytes and mocked probes."""
-    monkeypatch.setattr('events.media.fast_start',lambda path: True)
+    monkeypatch.setattr('events.media.fast_start', lambda path: True)

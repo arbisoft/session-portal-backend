@@ -2,7 +2,8 @@ from rest_framework import serializers
 
 from django.contrib.auth import get_user_model
 from django.db.models import Q
-from events.visibility import visible_events_for, client_for
+
+from events.visibility import client_for, visible_events_for
 
 User = get_user_model()
 
@@ -45,11 +46,14 @@ class CurrentUserSerializer(UserSearchSerializer):
     avatar = serializers.URLField(source="profile.avatar_url", default=None, read_only=True)
     unread_notifications = serializers.SerializerMethodField()
 
-    def get_unread_notifications(self,user)->int:
-        request=self.context.get('request')
-        eligible=visible_events_for(user,client=client_for(request) if request else 'mobile')
-        return user.notifications.filter(read_at=None).filter(
-            Q(type='system',event=None)|Q(event__in=eligible)).count()
+    def get_unread_notifications(self, user) -> int:
+        request = self.context.get("request")
+        eligible = visible_events_for(user, client=client_for(request) if request else "mobile")
+        return (
+            user.notifications.filter(read_at=None)
+            .filter(Q(type="system", event=None) | Q(event__in=eligible))
+            .count()
+        )
 
 
 class DeviceSerializer(serializers.Serializer):

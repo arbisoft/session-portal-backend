@@ -54,3 +54,13 @@ jobs:
     - name: Run Tests
       run: |
         pytest --cov --cov-report=term
+
+    - name: Validate API schema and migrations
+      env:
+        DJANGO_SETTINGS_MODULE: arbisoft_sessions_portal.settings.test
+      run: |
+        python manage.py spectacular --validate --file schema.yaml
+    - uses: actions/upload-artifact@v4
+      with:
+        name: schema
+        path: schema.yaml

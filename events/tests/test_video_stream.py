@@ -150,7 +150,8 @@ class TestVideoAssetStream:
         assert 'Content-Range' not in response
 
     def test_path_through_a_file_is_404(self, user_client, stream_asset):
-        VideoAsset._base_manager.filter(pk=stream_asset.pk).update(video_file=f'{stream_asset.video_file.name}/inner.mp4')
+        VideoAsset._base_manager.filter(pk=stream_asset.pk).update(
+            video_file=f'{stream_asset.video_file.name}/inner.mp4')
         assert user_client.get(self.url()).status_code == status.HTTP_404_NOT_FOUND
 
     def test_event_without_video_file_is_404(self, user_client):
@@ -436,10 +437,10 @@ class TestDuplicateSlugStream:
         assert response['Content-Length'] == '10'
         assert body(response) == b'A' * 10
 
-    def test_fileless_slug_never_falls_through(self,user_client,media_storage):
+    def test_fileless_slug_never_falls_through(self, user_client, media_storage):
         VideoAssetFactory(event=EventFactory(slug='dup'))
         attach_file(VideoAssetFactory(event=EventFactory(slug='dup')))
-        assert user_client.get(self.url()).status_code==404
+        assert user_client.get(self.url()).status_code == 404
 
     def test_slug_without_any_file_is_404(self, user_client):
         VideoAssetFactory(event=EventFactory(slug='dup'), video_file=None)
@@ -467,19 +468,19 @@ class TestDuplicateSlugStream:
 class TestEventWithoutSlug:
     """ An event whose slug is NULL or blank cannot be addressed by the stream route, so it advertises no stream """
 
-    def test_database_rejects_blank(self,stored):
+    def test_database_rejects_blank(self, stored):
         from django.db import IntegrityError, transaction
-        event=EventFactory()
-        with pytest.raises(IntegrityError),transaction.atomic():
+        event = EventFactory()
+        with pytest.raises(IntegrityError), transaction.atomic():
             Event._base_manager.filter(pk=event.pk).update(slug=stored)
 
-    def test_queryset_rejects_blank(self,stored):
+    def test_queryset_rejects_blank(self, stored):
         with pytest.raises(ValueError):
             Event.objects.update(slug=stored)
 
-    def test_instance_rejects_blank(self,stored):
-        event=EventFactory()
-        event.slug=stored
+    def test_instance_rejects_blank(self, stored):
+        event = EventFactory()
+        event.slug = stored
         with pytest.raises(ValueError):
             event.save()
 
@@ -562,7 +563,7 @@ class TestCardQueryCount:
     def test_recommendations_query_count_is_constant(self, user_client):
         tag = TagFactory()
         current = EventFactory(slug='current')
-        VideoAssetFactory(event=current,video_file='talk.mp4')
+        VideoAssetFactory(event=current, video_file='talk.mp4')
         current.tags.add(tag)
         url = reverse('recommendation', args=['current'])
         make_card_events(2, shared=tag)

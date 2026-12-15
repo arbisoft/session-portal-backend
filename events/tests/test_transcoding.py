@@ -376,7 +376,7 @@ class TestConvertVideoAssetsCommand:
     @pytest.fixture(autouse=True)
     def storage(self, media_storage, django_capture_on_commit_callbacks):  # pylint: disable=unused-argument
         """ Keep stored videos in a temporary directory """
-        self.callbacks=django_capture_on_commit_callbacks
+        self.callbacks = django_capture_on_commit_callbacks
 
     @staticmethod
     def stored_asset(media_storage, filename, *args):
@@ -428,7 +428,8 @@ class TestConvertVideoAssetsCommand:
 
     def test_a_playable_mp4_is_left_alone(self, media_storage):
         """ Nothing is rewritten when the file already plays everywhere """
-        asset = self.stored_asset(media_storage, 'fine.mp4', '-movflags','+faststart','-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac')
+        asset = self.stored_asset(media_storage, 'fine.mp4', '-movflags', '+faststart',
+                                  '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac')
         before = (media_storage / 'video_file' / 'fine.mp4').read_bytes()
 
         output = StringIO()
@@ -530,7 +531,7 @@ class TestBackfillSurvivesOsErrors:
     @pytest.fixture(autouse=True)
     def storage(self, media_storage, django_capture_on_commit_callbacks):  # pylint: disable=unused-argument
         """ Keep stored videos in a temporary directory """
-        self.callbacks=django_capture_on_commit_callbacks
+        self.callbacks = django_capture_on_commit_callbacks
 
     def test_missing_ffmpeg_fails_each_asset_and_finishes(self, media_storage):
         """ Every asset is counted as failed and left alone, and the run reaches its summary """
@@ -557,7 +558,7 @@ class TestConvertAssetChangedMidway:
     @pytest.fixture(autouse=True)
     def storage(self, media_storage, django_capture_on_commit_callbacks):  # pylint: disable=unused-argument
         """ Keep stored videos in a temporary directory """
-        self.callbacks=django_capture_on_commit_callbacks
+        self.callbacks = django_capture_on_commit_callbacks
 
     @staticmethod
     def change_row(pk, how):

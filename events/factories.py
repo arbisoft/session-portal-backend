@@ -11,7 +11,8 @@ User = get_user_model()
 
 
 class UserFactory(factory.django.DjangoModelFactory):
-    """ Factory for creating User instances """
+    """Factory for creating User instances"""
+
     class Meta:
         model = User
 
@@ -22,17 +23,20 @@ class UserFactory(factory.django.DjangoModelFactory):
 
 
 class EventFactory(factory.django.DjangoModelFactory):
-    """ Factory for creating Event instances """
+    """Factory for creating Event instances"""
+
     class Meta:
         model = Event
 
     creator = factory.SubFactory(UserFactory)
     title = factory.Faker("sentence", nb_words=4)
+
     @classmethod
     def _create(cls, model_class, *args, **kwargs):
         if "slug" in kwargs:
             kwargs["title"] = kwargs.pop("slug")
         return super()._create(model_class, *args, **kwargs)
+
     description = factory.Faker("paragraph")
     event_time = factory.LazyFunction(lambda: timezone.now() + timezone.timedelta(days=30))
     event_type = Event.EventType.SESSION
@@ -40,7 +44,8 @@ class EventFactory(factory.django.DjangoModelFactory):
 
 
 class PlaylistFactory(factory.django.DjangoModelFactory):
-    """ Factory for creating Playlist instances """
+    """Factory for creating Playlist instances"""
+
     class Meta:
         model = Playlist
 
@@ -48,7 +53,8 @@ class PlaylistFactory(factory.django.DjangoModelFactory):
 
 
 class TagFactory(factory.django.DjangoModelFactory):
-    """ Factory for creating Tag instances """
+    """Factory for creating Tag instances"""
+
     class Meta:
         model = Tag
 
@@ -56,7 +62,8 @@ class TagFactory(factory.django.DjangoModelFactory):
 
 
 class VideoAssetFactory(factory.django.DjangoModelFactory):
-    """ Factory for creating VideoAsset instances """
+    """Factory for creating VideoAsset instances"""
+
     class Meta:
         model = VideoAsset
 

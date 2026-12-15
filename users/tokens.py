@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import jwt
+from drf_spectacular.contrib.rest_framework_simplejwt import SimpleJWTScheme
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.state import token_backend
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
@@ -134,3 +135,26 @@ class MobileJWTAuthentication(WebJWTAuthentication):
             raise MobileError(error)
         request.family = family
         return family.user, token
+
+
+class AccessScheme(SimpleJWTScheme):
+    target_class = "users.tokens.WebJWTAuthentication"
+
+
+class SharedAccessScheme(SimpleJWTScheme):
+    target_class = "users.tokens.MobileJWTAuthentication"
+    name = "sharedAccess"
+
+
+class GrantScheme(SimpleJWTScheme):
+    target_class = "events.v1.playback.MediaAuthentication"
+    name = "mediaGrant"
+
+    def get_security_definition(self, auto_schema):
+        return {"type": "apiKey", "in": "query", "name": "st"}
+
+    def get_security_requirement(self, auto_schema):
+        requirements = [{"mediaGrant": []}]
+        if auto_schema.view.purpose == "stream":
+            requirements.append({"jwtAuth": []})
+        return requirements
