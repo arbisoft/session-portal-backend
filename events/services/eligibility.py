@@ -1,7 +1,6 @@
 """Serialize eligibility changes and invalidate credentials before committing."""
 
 import uuid
-from functools import partial
 
 from django.db import models, transaction
 from django.utils import timezone
@@ -99,7 +98,7 @@ def delete_assets(queryset):
 @transaction.atomic
 def save_asset(asset, args, kwargs):
     """Admin/model writes cannot certify a file or reset an epoch."""
-    from events.tasks import normalise_upload  # pylint: disable=import-outside-toplevel,cyclic-import
+    from events.tasks import queue_normalisation  # pylint: disable=import-outside-toplevel,cyclic-import
 
     new = asset._state.adding  # pylint: disable=protected-access
     old = None if new else VideoAsset.objects.get(pk=asset.pk)
@@ -142,7 +141,7 @@ def save_asset(asset, args, kwargs):
                 raise ProtectedFieldMutationError("Stale asset")
             asset.refresh_from_db()
     if upload:
-        transaction.on_commit(partial(normalise_upload.apply_async, args=[asset.pk], queue="media"))
+        queue_normalisation(asset.pk)
 
 
 def increment_view_count(asset):

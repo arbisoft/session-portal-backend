@@ -2,17 +2,26 @@ import logging
 import os
 import re
 import tempfile
+from functools import partial
 from urllib.parse import urlparse
 
 import requests
 from celery import shared_task
 
 from django.core.files import File
+from django.db import transaction
 
 from events.media import TranscodeError, ingest_source
 from events.models import VideoAsset
 from events.services.eligibility import change_asset
 from events.v1.uploads import cleanup_sessions, finalize_session
+
+logger = logging.getLogger("asp_api")
+
+
+def queue_normalisation(pk: int) -> None:
+    """Dispatch only after the uploaded or imported file is visible to the media worker."""
+    transaction.on_commit(partial(normalise_upload.apply_async, args=[pk], queue="media"))
 
 
 def _get_file_id(url):
@@ -69,14 +78,14 @@ def _save_video_file(video_asset, response, filename):
     if not current:
         video_asset.video_file.delete(save=False)
         raise ValueError("Stale import")
-    ingest_source(current, current.video_file.path)
+    queue_normalisation(current.pk)
 
 
 @shared_task
 def download_google_drive_video(video_asset_id, drive_link):
     """Download video from Google Drive and attach it to VideoAsset."""
     try:
-        print(f"Starting download for VideoAsset ID: {video_asset_id}")
+        logger.info("Drive download started asset=%s", video_asset_id)
         video_asset = VideoAsset.objects.get(id=video_asset_id)
 
         file_id = _get_file_id(drive_link)
@@ -91,13 +100,13 @@ def download_google_drive_video(video_asset_id, drive_link):
 
         _save_video_file(video_asset, response, filename)
 
-        print(f"Successfully processed VideoAsset ID: {video_asset_id}")
+        logger.info("Drive download saved asset=%s", video_asset_id)
         return True
 
     except VideoAsset.DoesNotExist:
         return False
-    except (requests.exceptions.RequestException, ValueError, TranscodeError):
-        logging.getLogger("asp_api").error("Drive import failed asset=%s", video_asset_id)
+    except (requests.exceptions.RequestException, ValueError):
+        logger.error("Drive import failed asset=%s", video_asset_id)
     change_asset(
         video_asset_id,
         expected={"status": "PROCESSING", "media_version": video_asset.media_version},
@@ -132,7 +141,7 @@ def normalise_asset(pk):
         try:
             ingest_source(asset, asset.video_file.path, backfill=True)
         except TranscodeError:
-            logging.getLogger("asp_api").warning("Backfill certification failed or superseded asset=%s", pk)
+            logger.warning("Backfill certification failed or superseded asset=%s", pk)
 
 
 @shared_task
@@ -143,4 +152,4 @@ def normalise_upload(pk):
         try:
             ingest_source(asset, asset.video_file.path)
         except TranscodeError:
-            logging.getLogger("asp_api").warning("Upload normalization failed or superseded asset=%s", pk)
+            logger.warning("Upload normalization failed or superseded asset=%s", pk)
