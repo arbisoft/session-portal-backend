@@ -109,14 +109,17 @@ def device_id(header):
 
 def reviewer_deadline(user, *, request=None):
     """Require current group membership and reject privileged accounts."""
-    if request is not None and hasattr(request, "reviewer_deadline"):
-        return request.reviewer_deadline
+    if request is not None:
+        if not hasattr(request, "reviewer_deadlines"):
+            request.reviewer_deadlines = {}
+        if user.pk in request.reviewer_deadlines:
+            return request.reviewer_deadlines[user.pk]
     if not user.is_active or user.is_staff or user.is_superuser or not user.groups.filter(name=REVIEWERS).exists():
         deadline = None
     else:
         deadline = getattr(getattr(user, "profile", None), "reviewer_expires_at", None)
     if request is not None:
-        request.reviewer_deadline = deadline
+        request.reviewer_deadlines[user.pk] = deadline
     return deadline
 
 

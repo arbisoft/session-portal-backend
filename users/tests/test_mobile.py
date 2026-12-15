@@ -4,6 +4,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Barrier
+from types import SimpleNamespace
 
 import pytest
 from rest_framework.test import APIClient
@@ -15,6 +16,7 @@ from django.utils import timezone
 
 from events.models import DownloadLicense
 from users.errors import MobileError
+from users.factories import UserFactory
 from users.identity import ISSUER
 from users.models import (
     REVIEWERS,
@@ -27,7 +29,7 @@ from users.models import (
     UserProfile,
 )
 from users.tasks import expire_stale_sessions
-from users.tokens import MobileRefreshToken
+from users.tokens import MobileRefreshToken, reviewer_deadline
 
 pytestmark = pytest.mark.django_db(transaction=True)
 BASE = "/api/v1/users/"
@@ -267,6 +269,18 @@ def reviewer(settings):
     user.groups.add(Group.objects.create(name=REVIEWERS))
     UserProfile.objects.create(user=user, reviewer_expires_at=timezone.now() + timedelta(days=2))
     return user
+
+
+def test_reviewer_deadline_per_user(reviewer, django_assert_num_queries):
+    """One request can check multiple users and cache both deadlines and denials."""
+    request = SimpleNamespace()
+    other = UserFactory()
+    deadline = reviewer.profile.reviewer_expires_at
+    assert reviewer_deadline(reviewer, request=request) == deadline
+    assert reviewer_deadline(other, request=request) is None
+    with django_assert_num_queries(0):
+        assert reviewer_deadline(reviewer, request=request) == deadline
+        assert reviewer_deadline(other, request=request) is None
 
 
 def test_reviewer_cap_and_expiry(reviewer):
