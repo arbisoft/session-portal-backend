@@ -61,12 +61,14 @@ def inspect_media(path, *, decode=False):
     video = next(s for s in metadata["streams"] if s["index"] == plan.video_index)
     audio = next((s for s in metadata["streams"] if s["index"] == plan.audio_index), {})
     info = metadata["format"]
+    seconds = float(info["duration"])
     details = {
         "codec": video.get("codec_name"),
         "pix_fmt": video.get("pix_fmt"),
         "audio": audio.get("codec_name"),
         "fast_start": fast_start(path),
-        "duration": int(float(info["duration"])),
+        "duration": int(seconds),
+        "duration_seconds": seconds,
     }
     if decode:
         details["readable"] = readable(path)
@@ -104,6 +106,15 @@ def inspect_or_fail(path, **kwargs):
 def certified(details, duration):
     """Apply the same full-read and duration requirements to audit and ingestion."""
     return details["compatible"] and details["readable"] and details["duration"] == duration
+
+
+def inspect_conversion(path: Path, source_seconds: float) -> dict:
+    """Allow frame and audio padding drift before rounding the output to stored whole seconds."""
+    details = inspect_or_fail(path, decode=True)
+    tolerance = max(0.25, 0.0005 * source_seconds)
+    if not details["compatible"] or abs(details["duration_seconds"] - source_seconds) > tolerance:
+        raise TranscodeError("Video conversion failed certification")
+    return details
 
 
 def audit(asset, *, dry_run=False):
@@ -191,7 +202,8 @@ def ingest_source(asset, path, *, backfill=False):
             make_web_playable(source, output)
             if not VideoAsset.objects.filter(pk=asset.pk, **expected).exists():
                 raise TranscodeError("Asset changed during conversion")
-            details = inspect_or_fail(output, decode=True)
+            details = inspect_conversion(output, details["duration_seconds"])
+            duration = details["duration"]
         changes = ready_fields(asset, output, details, duration, backfill=backfill)
         if name != original:
             changes["video_file"] = name

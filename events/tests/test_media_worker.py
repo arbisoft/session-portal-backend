@@ -9,9 +9,11 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection, connections, transaction
 
 from events.factories import VideoAssetFactory
+from events.media import audit
 from events.models import Event, VideoAsset
 from events.tasks import normalise_upload
-from events.tests.test_transcoding import encode
+from events.tests.test_transcoding import encode, needs_ffmpeg
+from events.v1.transcoding import probe_duration
 
 
 def lock_rows(asset):
@@ -74,3 +76,24 @@ def test_short_conversion_is_not_certified(media_storage):
     asset.refresh_from_db()
     assert not asset.playable_on_mobile and asset.status == "FAILED"
     assert asset.video_file.name == source.name and list(folder.iterdir()) == [source]
+
+
+@needs_ffmpeg
+@pytest.mark.django_db
+def test_conversion_across_second_boundary(media_storage):
+    """MP3 padding puts the source just over eight seconds and the converted file just under."""
+    folder = media_storage / "video_file"
+    folder.mkdir()
+    source = folder / "boundary.mkv"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=50:duration=7.98",
+         "-f", "lavfi", "-i", "sine=frequency=440:duration=7.98", "-c:v", "mpeg4", "-c:a", "libmp3lame", str(source)],
+        check=True,
+    )
+    asset = VideoAssetFactory(video_file=source.name, status="PROCESSING")
+    assert probe_duration(source) == 8
+    normalise_upload(asset.pk)
+    asset.refresh_from_db()
+    assert asset.status == "READY" and asset.playable_on_mobile
+    assert asset.duration == probe_duration(Path(asset.video_file.path)) == 7
+    assert audit(asset, dry_run=True)[0]
