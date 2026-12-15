@@ -15,7 +15,7 @@ from django.db import DatabaseError, transaction
 from django.utils import timezone
 
 from events.media import TranscodeError, ingest_source
-from events.models import ProgressMutationReceipt, VideoAsset, WatchProgress, WatchProgressSession
+from events.models import DownloadAttempt, ProgressMutationReceipt, VideoAsset, WatchProgress, WatchProgressSession
 from events.services.eligibility import change_asset, start_conversion
 from events.services.hls import build_package
 from events.v1.uploads import cleanup_sessions, conversion_claim, finalize_session, release_idle_connection
@@ -207,3 +207,9 @@ def prune_progress_receipts():
 def generate_hls(video_asset_id, media_version):
     """Package a previously admitted version on the media queue."""
     build_package(video_asset_id, media_version)
+
+
+@shared_task
+def prune_download_attempts():
+    """Retain admissions until a full day after grant expiry."""
+    DownloadAttempt.objects.filter(expires_at__lt=timezone.now() - timedelta(days=1)).delete()

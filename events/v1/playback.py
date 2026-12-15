@@ -11,6 +11,7 @@ from django.http import HttpResponse
 from events.grants import caption_url, issue, safe_name, verify
 from events.services.hls import source_for
 from events.services.progress import resume
+from events.v1.admission import admit, authenticate_download
 from events.v1.streaming import IgnoreClientContentNegotiation, stream_file_field, video_playback_type
 from events.visibility import authorize_grant, resolve_asset
 from users.errors import MobileError
@@ -77,6 +78,8 @@ class MediaAuthentication(WebJWTAuthentication):
         if request.method == "OPTIONS":
             return None
         view = request.parser_context["view"]
+        if "dt" in request.query_params:
+            return authenticate_download(request, view)
         if "st" not in request.query_params and view.purpose == "stream":
             return super().authenticate(request)
         if (
@@ -133,6 +136,8 @@ class MediaView(APIView):
     def deliver(self, request, field, grant):
         """Send one storage object through the shared range and accelerator paths."""
         name = safe_name(field.storage, field.name)
+        if getattr(request, "download", None) and not admit(request):
+            return HttpResponse(status=409)
         if settings.MEDIA_SERVE_MODE == "xaccel" and request.headers.get("X-Accel-Capable") == "1":
             root = "media_cors" if grant else "media"
             response = HttpResponse(content_type=mimetypes.guess_type(name)[0] or "application/octet-stream")
@@ -141,6 +146,8 @@ class MediaView(APIView):
             response = stream_file_field(request, field)
         if self.purpose == "caption" and response.status_code in (200, 206):
             response["Content-Type"] = "text/vtt"
+            if getattr(request, "download", None):
+                response["Content-Disposition"] = "attachment"
         return response
 
     def finalize_response(self, *args, **kwargs):

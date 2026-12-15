@@ -403,6 +403,11 @@ class MediaRendition(models.Model):
     size_bytes = models.BigIntegerField(default=0)
     sha256 = models.CharField(max_length=64, blank=True)
 
+    @property
+    def source_file(self):
+        """Original references the certified asset without duplicating its bytes."""
+        return self.video_asset.video_file if self.label == "original" and self.video_asset_id else self.file
+
     class Status(models.TextChoices):
         """Track availability independently for each encoded variant."""
         PENDING = "PENDING"
@@ -526,3 +531,16 @@ class HlsPackage(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["asset", "media_version"], name="uniq_hls_package")]
+
+
+class DownloadAttempt(models.Model):
+    """One admission across media objects, servers and transparent transport retries."""
+
+    attempt_id = models.UUIDField(primary_key=True)
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        db_table = "download_attempt"
+
+    def __str__(self):
+        return str(self.attempt_id)
