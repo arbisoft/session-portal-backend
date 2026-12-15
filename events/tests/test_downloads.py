@@ -10,7 +10,7 @@ import time
 import uuid
 from datetime import timedelta
 from functools import partial
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
 import pytest
@@ -20,7 +20,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from django.contrib.auth.models import Group
 from django.core.files.base import ContentFile
-from django.core.files.storage import FileSystemStorage, InMemoryStorage
+from django.core.files.storage import FileSystemStorage, Storage
 from django.http import HttpResponse, JsonResponse, StreamingHttpResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -754,13 +754,15 @@ def test_client_version_and_reattestation(library):
 def test_caption_checksum_uses_storage_once(library, monkeypatch):
     """Issue and renewal read a non-filesystem track only once and sign distinct URLs."""
     client, _, _ = library
-    storage = InMemoryStorage()
-    storage.save("en.vtt", ContentFile(VTT))
+    storage = Mock(spec=Storage)
+    storage.exists.return_value = True
+    storage.size.return_value = len(VTT)
+    storage.open.return_value = ContentFile(VTT)
     monkeypatch.setattr(VideoAsset.captions_file.field, "storage", storage)
-    with patch.object(storage, "open", wraps=storage.open) as opened:
-        issued = issue(library).json()
-        refreshed = client.post(ROOT + issued["license_id"] + "/renew-url/").json()
-        opened.assert_called_once_with("en.vtt", "rb")
+    issued = issue(library).json()
+    refreshed = client.post(ROOT + issued["license_id"] + "/renew-url/").json()
+    storage.open.assert_called_once_with("en.vtt", "rb")
+    storage.path.assert_not_called()
     assert issued["captions"][0]["url"] != refreshed["captions"][0]["url"]
     assert refreshed["captions"][0]["sha256"] == hashlib.sha256(VTT).hexdigest()
 

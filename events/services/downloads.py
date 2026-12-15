@@ -5,10 +5,11 @@ import logging
 from datetime import datetime, timedelta
 from uuid import UUID
 
+from django.core.files.storage import FileSystemStorage
 from django.db import transaction
 from django.utils import timezone
 
-from events.grants import safe_name
+from events.grants import safe_name, validate_key
 from events.models import DownloadLicense, MediaRendition, TransferClaim, VideoAsset
 from events.visibility import playable_asset_for, resolve_event_by_slug, scoped_events
 from users.config import app_config, version_tuple
@@ -57,7 +58,10 @@ def caption_field(asset: VideoAsset):
     """Only the normalized WebVTT track can be licensed."""
     field = asset.captions_file
     if field and field.name.lower().endswith(".vtt"):
-        safe_name(field.storage, field.name)
+        if isinstance(field.storage, FileSystemStorage):
+            safe_name(field.storage, field.name)
+        else:
+            validate_key(field.name)
         if field.storage.exists(field.name):
             return field
     return None

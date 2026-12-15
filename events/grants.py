@@ -94,14 +94,19 @@ def verify(token, purpose, selector):
         raise MobileError("token_invalid") from exc
 
 
-def safe_name(storage, name):
-    """Reject traversal and symbolic links before passing a storage key to nginx."""
+def validate_key(name: str) -> None:
+    """Reject unsafe names on both object stores and local filesystems."""
     if (
         not name
         or not re.fullmatch(r"[\w .-]+(?:/[\w .-]+)*", name)
         or any(part in (".", "..") for part in name.split("/"))
     ):
         raise MobileError("not_found", 404)
+
+
+def safe_name(storage, name):
+    """Reject traversal and symbolic links before passing a storage key to nginx."""
+    validate_key(name)
     root = Path(storage.location).resolve()
     target = root / name
     if target.resolve() != target or not target.is_relative_to(root):
