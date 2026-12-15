@@ -9,6 +9,7 @@ from django.conf import settings
 from django.http import HttpResponse
 
 from events.grants import caption_url, issue, safe_name, verify
+from events.thumbnails import variant_name
 from events.v1.streaming import IgnoreClientContentNegotiation, stream_file_field, video_playback_type
 from events.visibility import authorize_grant, resolve_asset
 from users.errors import MobileError
@@ -160,7 +161,7 @@ class CaptionView(MediaView):
 
 @extend_schema(responses=OpenApiTypes.BINARY)
 class ThumbnailView(MediaView):
-    """Serve the stored poster for each signed size until variant generation is available."""
+    """Serve only the exact generated poster named in the grant."""
 
     purpose = "thumb"
     directory = "thumbnails"
@@ -172,4 +173,8 @@ class ThumbnailView(MediaView):
     def file(self, asset, **kwargs):
         if not asset.thumbnail:
             raise MobileError("not_found", 404)
-        return asset.thumbnail
+        field = asset.thumbnail
+        name = variant_name(asset, int(kwargs["width"]), kwargs["ext"])
+        if not field.storage.exists(name):
+            raise MobileError("not_found", 404)
+        return field.field.attr_class(asset, field.field, name)

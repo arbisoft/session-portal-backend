@@ -1,12 +1,14 @@
 # pylint: disable=redefined-outer-name,protected-access
 import uuid
 from importlib import import_module
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
 import pytest
 from jsonschema import Draft4Validator
+from PIL import Image
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
@@ -25,7 +27,7 @@ from events.models import DownloadLicense, Event, EventSlugAlias, MediaAudit, Pu
 from events.queries import ProtectedFieldMutationError
 from events.services.eligibility import change_asset
 from events.slugs import rename_event
-from events.tasks import normalise_asset
+from events.tasks import generate_thumbnails, normalise_asset
 from events.tests.test_transcoding import encode
 from events.tests.test_video_stream import attach_file, body
 from users.models import REVIEWERS, DeviceSession, MobileAppConfig, Notification, UserProfile
@@ -232,6 +234,13 @@ def test_unread_count_and_scope(catalog):
     assert PublicationCandidate.objects.filter(event=asset.event).count() == 1
 
 
+def poster_bytes(encoding):
+    """Build a real historical poster for the media worker."""
+    buffer = BytesIO()
+    Image.new("RGB", (320, 180), "red").save(buffer, encoding)
+    return ContentFile(buffer.getvalue())
+
+
 def test_protected_caption_and_thumbnail(catalog, settings, monkeypatch, tmp_path):
     """A caption requires a live family while a thumbnail survives logout."""
 
@@ -239,8 +248,9 @@ def test_protected_caption_and_thumbnail(catalog, settings, monkeypatch, tmp_pat
     settings.PROTECTED_MEDIA = True
     monkeypatch.setattr(VideoAsset.captions_file.field, "storage", FileSystemStorage(location=tmp_path))
     (tmp_path / "cue.vtt").write_text("WEBVTT\n\n")
-    asset.thumbnail.save("poster.jpg", ContentFile(b"poster"), save=False)
+    asset.thumbnail.save("poster.jpg", poster_bytes("JPEG"), save=False)
     asset = change_asset(asset.pk, captions_file="cue.vtt", thumbnail=asset.thumbnail.name)
+    generate_thumbnails(asset.pk)
     caption = client.get(OBJECT + "playback/").data["captions"][0]["url"]
     event = client.get(OBJECT).data["event"]
     assert event["thumbnail"].startswith(OBJECT + "thumbnail/640.webp?st=")
@@ -251,7 +261,7 @@ def test_protected_caption_and_thumbnail(catalog, settings, monkeypatch, tmp_pat
     assert anonymous.get(event["thumbnail"].replace("640.webp", "320.webp")).status_code == 401
     DeviceSession.objects.update(revoked_at=timezone.now())
     assert anonymous.get(caption).status_code == 401
-    assert body(anonymous.get(event["thumbnail"])) == b"poster"
+    assert Image.open(BytesIO(body(anonymous.get(event["thumbnail"])))).size == (640, 360)
 
 
 def test_migration_historical_claims():
@@ -376,8 +386,8 @@ def test_unchanged_history_keeps_license(catalog):
 
 
 @pytest.mark.parametrize("review", [False, True])
-def test_thumbnail_uses_stored_poster(catalog, settings, review):
-    """All serialized sizes resolve in staff and forced review mode without a variant inventory."""
+def test_thumbnail_uses_generated_variants(catalog, settings, review):
+    """All serialized sizes resolve in staff and forced review mode after generation."""
     client, asset = catalog
     settings.PROTECTED_MEDIA = not review
     settings.REVIEW_ENVIRONMENT = review
@@ -391,16 +401,24 @@ def test_thumbnail_uses_stored_poster(catalog, settings, review):
         UserProfile.objects.filter(user=family.user).update(reviewer_expires_at=family.expires_hard_at)
         asset.event.review_only = True
         asset.event.save()
-    asset.thumbnail.save("poster.png", ContentFile(b"original"), save=True)
+    asset.thumbnail.save("poster.png", poster_bytes("PNG"), save=True)
+    assert not client.get(OBJECT).data["event"]["thumbnail"]
+    generate_thumbnails(asset.pk)
     event = client.get(BASE + "all/").data["results"][0]
     assert set(event["thumbnails"]) == {"w320", "w640", "w1280"}
     receiver = APIClient()
-    for url in event["thumbnails"].values():
+    fallback = client.get(OBJECT, HTTP_ACCEPT="application/json,image/jpeg").data["event"]
+    for key, url in event["thumbnails"].items():
+        width = int(key[1:])
+        jpeg = receiver.get(fallback["thumbnails"][key])
+        assert jpeg["Content-Type"] == "image/jpeg"
+        assert Image.open(BytesIO(body(jpeg))).size == (width, width * 9 // 16)
         response = receiver.get(url)
-        assert response.status_code == 200 and response["Content-Type"] == "image/png"
-        assert body(response) == b"original"
+        assert response.status_code == 200 and response["Content-Type"] == "image/webp"
+        assert Image.open(BytesIO(body(response))).size == (width, width * 9 // 16)
         accelerated = receiver.get(url, HTTP_X_ACCEL_CAPABLE="1")
-        assert accelerated["X-Accel-Redirect"] == "/_protected/media_cors/thumbnails/" + asset.thumbnail.name
+        assert accelerated["X-Accel-Redirect"].startswith("/_protected/media_cors/thumbnails/")
+        assert accelerated["X-Accel-Redirect"].endswith(f"/{width}.webp")
 
 
 def test_operator_rename(catalog, settings):

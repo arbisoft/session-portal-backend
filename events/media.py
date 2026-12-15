@@ -77,6 +77,9 @@ def inspect_media(path, *, decode=False):
     seconds = max(stream_seconds(video), stream_seconds(audio)) or float(info["duration"])
     details = {
         "codec": video.get("codec_name"),
+        "height": video.get("height"),
+        "video_index": plan.video_index,
+        "audio_index": plan.audio_index,
         "pix_fmt": video.get("pix_fmt"),
         "audio": audio.get("codec_name"),
         "fast_start": fast_start(path),

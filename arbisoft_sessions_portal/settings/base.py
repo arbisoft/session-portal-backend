@@ -214,7 +214,12 @@ CACHES = {
 
 CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "redis://redis:6379/0")
 CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", CELERY_BROKER_URL)
+CELERY_TASK_ROUTES = {
+    'events.tasks.generate_renditions': {'queue': 'media'},
+    'events.tasks.generate_thumbnails': {'queue': 'media'},
+}
 CELERY_BEAT_SCHEDULE = {
+    'recover-media-work': {'task': 'events.tasks.recover_media_work', 'schedule': 3600},
     'fail-stale-uploads': {
         'task': 'events.tasks.fail_stale_uploads',
         'schedule': 60 * 60,

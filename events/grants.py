@@ -10,6 +10,7 @@ from urllib.parse import quote
 from django.conf import settings
 from django.utils import timezone
 
+from events.thumbnails import WIDTHS, variant_name
 from events.visibility import client_for
 from users.errors import MobileError
 from users.tokens import as_time, reviewer_deadline
@@ -110,7 +111,12 @@ def thumbnail_paths(request, asset):
     if not asset or not asset.thumbnail:
         return {}
     if settings.PROTECTED_MEDIA or settings.REVIEW_ENVIRONMENT:
+        if not asset.thumbnail.storage.exists(variant_name(asset, 640, "webp")):
+            return {}
+        extension = "jpg" if request and "image/jpeg" in request.headers.get("Accept", "") and (
+            "image/webp" not in request.headers["Accept"]
+        ) else "webp"
         return {
-            f"w{width}": issue(request, asset, "thumb", f"thumbnail/{width}.webp")[0] for width in (320, 640, 1280)
+            f"w{width}": issue(request, asset, "thumb", f"thumbnail/{width}.{extension}")[0] for width in WIDTHS
         }
     return {"w640": asset.thumbnail.url}

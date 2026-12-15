@@ -1,11 +1,12 @@
 """Serialize eligibility changes and invalidate credentials before committing."""
 
 import uuid
+from functools import partial
 
 from django.db import models, transaction
 from django.utils import timezone
 
-from events.models import Event, PublicationCandidate, VideoAsset
+from events.models import Event, MediaRendition, PublicationCandidate, VideoAsset
 from events.queries import ProtectedFieldMutationError
 from events.services.licenses import revoke_licenses
 from events.slugs import writable
@@ -46,6 +47,42 @@ def save_event(event, args, kwargs):
         touch(event)
 
 
+def retire_renditions(assets) -> None:
+    """Retire in the revocation transaction and unlink only owned copies after commit."""
+    rows = MediaRendition.objects.filter(video_asset__in=assets).exclude(status="RETIRED")
+    rows.update(status="RETIRED", modified=timezone.now())
+    transaction.on_commit(clean_retired, robust=True)
+
+
+def clean_retired() -> None:
+    """Keep failed removals discoverable by the sweep."""
+    rows = MediaRendition.objects.filter(status="RETIRED").exclude(file="").exclude(file=None)
+    for row in rows.iterator():
+        if row.label != "original":
+            row.file.storage.delete(row.file.name)
+        rows.filter(pk=row.pk).update(file="")
+
+
+def request_media_work(asset: VideoAsset, *, rendition=False, poster=False) -> None:
+    """Persist dispatch deadlines with the source so a broker outage is recoverable."""
+    from events.tasks import (  # pylint: disable=import-outside-toplevel,cyclic-import
+        generate_renditions,
+        generate_thumbnails,
+    )
+
+    fields = []
+    if rendition and asset.playable_on_mobile:
+        asset.rendition_requested_at = timezone.now()
+        fields.append("rendition_requested_at")
+        transaction.on_commit(partial(generate_renditions.delay, asset.pk, asset.media_version), robust=True)
+    if poster and asset.thumbnail:
+        asset.thumbnail_requested_at = timezone.now()
+        fields.append("thumbnail_requested_at")
+        transaction.on_commit(partial(generate_thumbnails.delay, asset.pk), robust=True)
+    if fields:
+        models.Model.save(asset, update_fields=fields)
+
+
 @transaction.atomic
 def change_asset(pk, *, expected=None, **changes):
     """Compare the source again after long conversions and lock both sides of a move."""
@@ -68,6 +105,7 @@ def change_asset(pk, *, expected=None, **changes):
     elif changes.get("playable_on_mobile") is False or changes.get("status", "READY") != "READY":
         revoke_licenses(timezone.now(), "not_supported", video_asset_id=pk)
     if (moved and changes["event_id"] is not None) or "video_file" in changes or "captions_file" in changes:
+        retire_renditions([asset])
         asset.media_version += 1
     if "video_file" in changes or changes.get("status") == "PROCESSING":
         changes["conversion_started_at"] = None
@@ -80,6 +118,10 @@ def change_asset(pk, *, expected=None, **changes):
     models.Model.save(
         asset, update_fields={*changes, "modified", "association_id", "media_version", "playable_on_mobile"}
     )
+    request_media_work(
+        asset, rendition=moved or bool({"video_file", "captions_file", "playable_on_mobile"} & changes.keys()),
+        poster="thumbnail" in changes,
+    )
     for event in events:
         touch(event)
     return asset
@@ -90,7 +132,10 @@ def delete_assets(queryset):
     """Revoke offline rights before clearing asset foreign keys."""
     ids = list(queryset.values_list("event_id", flat=True))
     events = list(Event.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
+    locked = list(queryset.select_for_update().order_by("pk"))
+    queryset = VideoAsset.objects.filter(pk__in=[row.pk for row in locked])
     revoke_licenses(timezone.now(), "deleted", video_asset__in=queryset)
+    retire_renditions(queryset)
     result = models.QuerySet.delete(queryset)
     for event in events:
         touch(event)
@@ -118,6 +163,7 @@ def save_asset(asset, args, kwargs):
         if asset.playable_on_mobile:
             raise ProtectedFieldMutationError("Certify assets through audit or ingest_source")
         models.Model.save(asset, *args, **kwargs)
+        request_media_work(asset, poster=True)
     else:
         fields = kwargs.get("update_fields")
         changes = {}
@@ -178,3 +224,8 @@ def increment_view_count(asset):
     locked.view_count += 1
     VideoAsset.objects.filter(pk=asset.pk).update(view_count=locked.view_count)
     return locked.view_count
+
+
+def finish_media_work(asset: VideoAsset, field: str) -> None:
+    """A delayed worker cannot consume a newer request, even on a poster-only edit."""
+    VideoAsset.objects.filter(pk=asset.pk, **{field: getattr(asset, field)}).update(**{field: None})

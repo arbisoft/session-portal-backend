@@ -14,9 +14,10 @@ from django.core.files import File
 from django.db import DatabaseError, transaction
 from django.utils import timezone
 
+from events import renditions, thumbnails
 from events.media import TranscodeError, ingest_source
 from events.models import VideoAsset
-from events.services.eligibility import change_asset, start_conversion
+from events.services.eligibility import change_asset, clean_retired, finish_media_work, start_conversion
 from events.v1.uploads import cleanup_sessions, conversion_claim, finalize_session, release_idle_connection
 
 logger = logging.getLogger("asp_api")
@@ -190,3 +191,41 @@ def fail_stale_uploads() -> int:
         except OSError:
             logger.exception("Could not check upload claim asset=%s", asset.pk)
     return failed
+
+
+MEDIA_TASK = {
+    "acks_late": True, "reject_on_worker_lost": True,
+    "autoretry_for": (DatabaseError, OSError), "retry_backoff": 30, "retry_backoff_max": 300, "max_retries": 3,
+}
+
+
+@shared_task(**MEDIA_TASK)
+def generate_renditions(video_asset_id: int, media_version: int) -> None:
+    """Ignore delayed messages for superseded or uncertified sources."""
+    asset = VideoAsset.objects.filter(
+        pk=video_asset_id, media_version=media_version, status="READY", playable_on_mobile=True,
+    ).first()
+    if asset and asset.video_file:
+        renditions.generate(asset)
+
+
+@shared_task(**MEDIA_TASK)
+def generate_thumbnails(video_asset_id: int) -> None:
+    """Generate all poster variants for the currently stored source."""
+    asset = VideoAsset.objects.filter(pk=video_asset_id).first()
+    if asset and asset.thumbnail:
+        thumbnails.generate(asset)
+        finish_media_work(asset, "thumbnail_requested_at")
+
+
+@shared_task
+def recover_media_work() -> None:
+    """Recover missed dispatches, interrupted conversions and failed file cleanup."""
+    cutoff = timezone.now() - timedelta(hours=1)
+    pending = VideoAsset.objects.filter(rendition_requested_at__lte=cutoff, status="READY", playable_on_mobile=True)
+    for pk, version in pending.values_list("pk", "media_version").iterator():
+        generate_renditions.delay(pk, version)
+    posters = VideoAsset.objects.filter(thumbnail_requested_at__lte=cutoff).exclude(thumbnail="").exclude(thumbnail=None)
+    for pk in posters.values_list("pk", flat=True).iterator():
+        generate_thumbnails.delay(pk)
+    clean_retired()
