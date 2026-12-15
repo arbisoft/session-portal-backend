@@ -292,6 +292,7 @@ def test_migration_historical_claims():
         claim = migration_state.apps.get_model("events", "EventSlugAlias")
         claim._meta.db_table = "historical_mobile_claim"
         historical._meta.local_many_to_many = []
+        historical._meta.indexes = []
         editor.create_model(historical)
         editor.create_model(claim)
         user = UserFactory()

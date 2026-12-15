@@ -15,22 +15,22 @@ from django.utils import timezone
 from events.factories import EventFactory, PlaylistFactory, TagFactory, UserFactory, VideoAssetFactory
 from events.models import EventPresenter, PublicationCandidate
 from events.services.eligibility import change_asset
-from users.models import (
-    DeviceSession,
-    FollowState,
-    MobileAppConfig,
-    Notification,
-    NotificationDispatch,
-    NotificationPreference,
-    PushDelivery,
-    UserDevice,
-    UserProfile,
-    default_flags,
-)
+from users import models as user_models
 from users.push.delivery import locked_claims, prepare_batch
 from users.push.publication import repair_publications
 from users.sessions import digest, secret_hash
 from users.tokens import mint_pair
+
+DeviceSession = user_models.DeviceSession
+FollowState = user_models.FollowState
+MobileAppConfig = user_models.MobileAppConfig
+Notification = user_models.Notification
+NotificationDispatch = user_models.NotificationDispatch
+NotificationPreference = user_models.NotificationPreference
+PushDelivery = user_models.PushDelivery
+UserDevice = user_models.UserDevice
+UserProfile = user_models.UserProfile
+default_flags = user_models.default_flags
 
 
 def make_mobile_session(user, *, reviewer=False):

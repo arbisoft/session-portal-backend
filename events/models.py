@@ -103,6 +103,20 @@ class Playlist(models.Model):
         return self.name
 
 
+def card_taxonomy_prefetches():
+    """Prefetch only the taxonomy and presenter columns read by event card serializers."""
+    return (
+        Prefetch("tags", queryset=Tag.objects.only("id", "name")),
+        Prefetch("playlists", queryset=Playlist.objects.only("id", "name")),
+        Prefetch(
+            "eventpresenter_set",
+            queryset=EventPresenter.objects.select_related("user").only(
+                "id", "event_id", "user_id", "user__id", "user__first_name", "user__last_name", "user__email"
+            ),
+        ),
+    )
+
+
 class EventQuerySet(ProtectedQuerySet):
     """Queryset helpers for events"""
 
@@ -112,17 +126,7 @@ class EventQuerySet(ProtectedQuerySet):
 
     def with_card_data(self, videos="videos"):
         """Load everything ``EventSerializer`` reads so serializing a row costs no extra queries"""
-        return self.select_related("creator").prefetch_related(
-            videos,
-            Prefetch("tags", queryset=Tag.objects.only("id", "name")),
-            Prefetch("playlists", queryset=Playlist.objects.only("id", "name")),
-            Prefetch(
-                "eventpresenter_set",
-                queryset=EventPresenter.objects.select_related("user").only(
-                    "id", "event_id", "user_id", "user__id", "user__first_name", "user__last_name", "user__email"
-                ),
-            ),
-        )
+        return self.select_related("creator").prefetch_related(videos, *card_taxonomy_prefetches())
 
 
 class Event(models.Model):

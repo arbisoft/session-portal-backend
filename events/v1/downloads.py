@@ -12,11 +12,11 @@ from rest_framework.views import APIView
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Prefetch, prefetch_related_objects
+from django.db.models import prefetch_related_objects
 from django.utils import timezone
 
 from events.grants import issue
-from events.models import DownloadLicense, Event, EventPresenter, Playlist, Tag
+from events.models import DownloadLicense, Event, card_taxonomy_prefetches
 from events.services.captions import download_captions
 from events.services.downloads import lock_family, locked_licenses, options, remove, require_live, reserve
 from events.services.validation import validate_page
@@ -221,17 +221,7 @@ class ValidateView(LibraryView):
         results = validate_page(request.family, items)
         updated = {result["event"].pk: result["event"] for result in results if result.get("event")}
         if updated:
-            prefetch_related_objects(
-                list(updated.values()),
-                Prefetch("tags", queryset=Tag.objects.only("id", "name")),
-                Prefetch("playlists", queryset=Playlist.objects.only("id", "name")),
-                Prefetch(
-                    "eventpresenter_set",
-                    queryset=EventPresenter.objects.select_related("user").only(
-                        "id", "event_id", "user_id", "user__id", "user__first_name", "user__last_name", "user__email"
-                    ),
-                ),
-            )
+            prefetch_related_objects(list(updated.values()), *card_taxonomy_prefetches())
         snapshots = {pk: snapshot(event) for pk, event in updated.items()}
         for result in results:
             if event := result.get("event"):
