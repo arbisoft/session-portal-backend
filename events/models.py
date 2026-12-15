@@ -216,6 +216,7 @@ class PublicationCandidate(models.Model):
     event = models.OneToOneField(Event, on_delete=models.CASCADE)
     created_at = models.DateTimeField(auto_now_add=True)
     processed_at = models.DateTimeField(null=True)
+    targets = models.JSONField(null=True)
 
 
 class ViewReceipt(models.Model):
