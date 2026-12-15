@@ -1,4 +1,4 @@
-"""Recheck offline rights one row at a time, retaining terminal decisions."""
+"""Validate a bounded page of offline rights and retain terminal decisions."""
 
 from datetime import datetime
 from uuid import UUID
@@ -9,6 +9,8 @@ from django.utils import timezone
 
 from events.models import DownloadLicense
 from events.services.downloads import deadline, denial, lock_family, locked_licenses
+from events.services.licenses import REVIEW_LIMIT, live_review_licenses
+from events.visibility import cards, scoped_events
 from users.errors import MobileError
 from users.models import DeviceSession
 
@@ -18,9 +20,6 @@ def revoke(row: DownloadLicense, reason: str, now: datetime) -> None:
     if not row.revoked_at and not row.deleted_at:
         row.revoked_at, row.revoke_reason = now, reason
         row.revision += 1
-        DownloadLicense.objects.filter(pk=row.pk).update(
-            revoked_at=now, revoke_reason=reason, revision=row.revision
-        )
 
 
 def result(row: DownloadLicense, status: str, reason: str | None = None) -> dict:
@@ -34,68 +33,99 @@ def result(row: DownloadLicense, status: str, reason: str | None = None) -> dict
     }
 
 
-def extend(row: DownloadLicense, item: dict, now: datetime) -> dict:
+def extend(row: DownloadLicense, item: dict, now: datetime, until: datetime) -> dict:
     """One revision covers simultaneous changes to metadata and expiry."""
-    until = deadline(row.session, now)
     expired = row.offline_valid_until <= now
-    if until <= now:
-        raise MobileError("reattest_required", 401)
     asset = row.video_asset
     modified = max(asset.event.modified, asset.modified)
-    refresh = item["modified"] != modified
-    old = row.offline_valid_until
-    row.offline_valid_until = until
-    if old != until or row.snapshot_modified != modified:
+    if row.offline_valid_until != until or row.snapshot_modified != modified:
         row.revision += 1
+    row.offline_valid_until = until
     row.snapshot_modified = modified
     row.validated_visibility_version = asset.event.visibility_version
     row.last_validated_at = now
-    try:
-        row.save(
-            update_fields=[
-                "offline_valid_until",
-                "last_validated_at",
-                "snapshot_modified",
-                "validated_visibility_version",
-                "revision",
-            ]
-        )
-    except MobileError as exc:
-        if exc.get_codes() != "reviewer_cap_reached" or not expired:
-            raise
-        row.refresh_from_db()
-        return result(row, "expired", "reviewer_cap_reached")
-    if refresh:
+    if item["modified"] != modified:
         return {**result(row, "updated"), "event": asset.event}
     return result(row, "renewed" if expired else "valid")
 
 
+def denied_result(row: DownloadLicense, reason: str) -> dict:
+    """Keep the internal audit reason separate from public client actions."""
+    if reason == "media_changed":
+        return result(row, "media_changed")
+    if reason == "not_supported":
+        reason = "unpublished"
+    if reason not in {"deleted", "unpublished", "detached", "account_inactive"}:
+        reason = "session_revoked"
+    return result(row, "revoked", reason)
+
+
+class ValidationPage:
+    """Share visibility, disk checks and reviewer capacity under a single family lock."""
+
+    def __init__(self, family: DeviceSession, rows: list[DownloadLicense]):
+        self.now = timezone.now()
+        self.until = deadline(family, self.now)
+        if self.until <= self.now:
+            raise MobileError("reattest_required", 401)
+        scoped = scoped_events(family.user, client="mobile").filter(pk__in={row.event_id for row in rows})
+        self.events = {event.pk: event for event in cards(scoped, "mobile")}
+        self.files = {}
+        self.changed = {}
+        self.slots = None
+        if family.kind == "reviewer":
+            self.slots = REVIEW_LIMIT - live_review_licenses(family, self.now).count()
+
+    def decide(self, row: DownloadLicense | None, item: dict) -> dict:
+        """Apply mutations in licence order, never trusting client media versions."""
+        if not row or row.event_id != item["event_id"]:
+            return {
+                "license_id": item["license_id"], "revision": 0, "status": "revoked",
+                "reason": "unknown", "offline_valid_until": None,
+            }
+        reason = denial(row, self.now, events=self.events, files=self.files)
+        if reason:
+            if not row.revoked_at and not row.deleted_at:
+                if self.slots is not None and row.offline_valid_until > self.now:
+                    self.slots += 1
+                revoke(row, reason, self.now)
+                self.changed[row.pk] = row
+            return denied_result(row, reason)
+        if self.slots is not None and row.offline_valid_until <= self.now:
+            if self.slots <= 0:
+                return result(row, "expired", "reviewer_cap_reached")
+            self.slots -= 1
+        row.video_asset.event = self.events[row.event_id]
+        self.changed[row.pk] = row
+        return extend(row, item, self.now, self.until)
+
+    def save(self) -> None:
+        """Persist the page only after accounting for reviewer slots under the issuance lock."""
+        DownloadLicense.objects.bulk_update(
+            self.changed.values(),
+            ["offline_valid_until", "last_validated_at", "snapshot_modified", "validated_visibility_version",
+             "revision", "revoked_at", "revoke_reason"],
+        )
+
+
 @transaction.atomic
-def validate_one(session: DeviceSession, item: dict) -> dict:
-    """Serialize review capacity, then lock just this licence for its decision."""
+def validate_page(session: DeviceSession, items: list[dict]) -> list[dict]:
+    """Lock only owned licences in stable order, restoring the caller's order on return."""
+    if not items:
+        return []
     family = lock_family(session)
-    row = locked_licenses(family).filter(pk=item["license_id"], event_id=item["event_id"]).first()
-    if not row:
-        return {
-            "license_id": item["license_id"],
-            "revision": 0,
-            "status": "revoked",
-            "reason": "unknown",
-            "offline_valid_until": None,
-        }
-    row.session = family
-    now = timezone.now()
-    reason = denial(row, now)
-    if reason:
-        revoke(row, reason, now)
-        if reason == "media_changed":
-            return result(row, "media_changed")
-        if reason == "not_supported":
-            reason = "unpublished"
-        if reason not in {"deleted", "unpublished", "detached", "account_inactive"}:
-            reason = "session_revoked"
-        return result(row, "revoked", reason)
-    return extend(row, item, now)
+    rows = (
+        locked_licenses(family).select_for_update(of=("self",))
+        .filter(pk__in=[item["license_id"] for item in items])
+        .select_related("session", "user", "video_asset__event", "rendition")
+    )
+    by_id = {row.pk: row for row in rows}
+    page = ValidationPage(family, list(by_id.values()))
+    results = [None] * len(items)
+    for index, item in sorted(enumerate(items), key=lambda pair: pair[1]["license_id"]):
+        results[index] = page.decide(by_id.get(item["license_id"]), item)
+    page.save()
+    return results
 
 
 @transaction.atomic
@@ -116,6 +146,7 @@ def reconcile_one(pk: UUID) -> bool:
     reason = denial(row, now)
     if reason:
         revoke(row, reason, now)
+        DownloadLicense.objects.filter(pk=row.pk).update(revoked_at=now, revoke_reason=reason, revision=row.revision)
     return bool(reason)
 
 

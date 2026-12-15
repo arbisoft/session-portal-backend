@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from django.db.models import F
 from django.utils import timezone
 
@@ -6,6 +8,8 @@ from users.errors import MobileError
 from users.identity import advisory_lock
 from users.models import DeviceSession, UserDevice
 from users.tokens import family_error, reviewer_deadline
+
+REVIEW_LIMIT = 20
 
 
 def enforce_review_limit(license_row):
@@ -22,7 +26,13 @@ def enforce_review_limit(license_row):
     )
     if license_row.deleted_at or license_row.revoked_at or license_row.offline_valid_until <= now:
         return
-    live = DownloadLicense.objects.filter(
+    if live_review_licenses(family, now).exclude(pk=license_row.pk).count() >= REVIEW_LIMIT:
+        raise MobileError("reviewer_cap_reached", 403)
+
+
+def live_review_licenses(family: DeviceSession, now: datetime):
+    """Count only active installations while holding the account-wide reviewer lock."""
+    return DownloadLicense.objects.filter(
         user_id=family.user_id,
         revoked_at=None,
         deleted_at=None,
@@ -35,8 +45,6 @@ def enforce_review_limit(license_row):
         session__expires_hard_at__gt=now,
         session__device__active_session_id=F("session_id"),
     )
-    if live.exclude(pk=license_row.pk).count() >= 20:
-        raise MobileError("reviewer_cap_reached", 403)
 
 
 def revoke_licenses(now, reason, **scope):

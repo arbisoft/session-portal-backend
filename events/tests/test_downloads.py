@@ -772,3 +772,29 @@ def test_slashless_file_and_preserved_codes(rf):
             bounded = download_errors(lambda _, value=original: value)(rf.get(path))
             assert bounded.status_code == status and len(bounded.content) <= 4096
             assert json.loads(bounded.content)["code"] == code
+
+
+def test_validate_full_page_has_bounded_queries(library, django_assert_max_num_queries):
+    """A 200-item page batches snapshots and writes and checks each distinct file once."""
+    client, asset, _ = library
+    seed = item(issue(library).json())
+    template = DownloadLicense.objects.get()
+    rows = []
+    for _ in range(199):
+        row = DownloadLicense(
+            session_id=template.session_id, user_id=template.user_id, transfer_id=uuid.uuid4(),
+            video_asset=asset, event_id=asset.event_id, association_id=asset.association_id,
+            rendition_id=template.rendition_id, media_version=asset.media_version,
+            offline_valid_until=template.offline_valid_until, validated_visibility_version=1,
+        )
+        rows.append(row)
+    DownloadLicense.objects.bulk_create(rows)
+    items = [seed] + [{**seed, "license_id": str(row.pk)} for row in rows]
+    change_asset(asset.pk, title="Corrected title")
+    with django_assert_max_num_queries(20), patch("events.services.downloads.available", return_value=True) as check:
+        response = client.post(ROOT + "validate/", {"licenses": items}, format="json")
+    check.assert_called_once()
+    results = response.json()["results"]
+    assert [entry["license_id"] for entry in results] == [entry["license_id"] for entry in items]
+    assert all(entry["status"] == "updated" and entry["event"]["id"] == asset.event_id for entry in results)
+    assert DownloadLicense.objects.filter(revision=2).count() == 200

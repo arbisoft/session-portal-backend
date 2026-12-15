@@ -17,15 +17,8 @@ from django.utils import timezone
 from events.grants import issue
 from events.models import DownloadLicense, Event
 from events.services.captions import download_captions
-from events.services.downloads import (
-    lock_family,
-    locked_licenses,
-    options,
-    remove,
-    require_live,
-    reserve,
-)
-from events.services.validation import validate_one
+from events.services.downloads import lock_family, locked_licenses, options, remove, require_live, reserve
+from events.services.validation import validate_page
 from events.v1.download_serializers import (
     DownloadErrorSerializer,
     DownloadURLsSerializer,
@@ -43,9 +36,8 @@ from users.tokens import MobileJWTAuthentication
 logger = logging.getLogger("asp_api")
 
 
-def snapshot(event: Event) -> dict:
+def snapshot(current: Event) -> dict:
     """Read the same source and taxonomy as a mobile card, without grant URLs or email."""
-    current = cards(Event.objects, "mobile").get(pk=event.pk)
     current.modified = max(current.modified, current.playable_video().modified)
     return OfflineEventSerializer(current).data
 
@@ -154,7 +146,7 @@ class IssueView(LibraryView):
             "size_bytes": row.rendition.size_bytes,
             "sha256": row.rendition.sha256,
             "media_version": row.media_version,
-            "event": snapshot(row.video_asset.event),
+            "event": snapshot(cards(Event.objects, "mobile").get(pk=row.event_id)),
             **download_urls(request, row),
         }
         transaction.on_commit(
@@ -217,11 +209,11 @@ class ValidateView(LibraryView):
         serializer = ValidationRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         items = serializer.validated_data["licenses"]
-        results = [None] * len(items)
-        for index, item in sorted(enumerate(items), key=lambda pair: pair[1]["license_id"]):
-            with transaction.atomic():
-                result = validate_one(request.family, item)
-                if "event" in result:
-                    result["event"] = snapshot(result["event"])
-                results[index] = result
+        results = validate_page(request.family, items)
+        snapshots = {}
+        for result in results:
+            if event := result.get("event"):
+                if event.pk not in snapshots:
+                    snapshots[event.pk] = snapshot(event)
+                result["event"] = snapshots[event.pk]
         return Response({"server_time": timezone.now(), "results": results})

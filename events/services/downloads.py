@@ -133,12 +133,15 @@ def locked_licenses(family: DeviceSession):
     )
 
 
-def denial(row: DownloadLicense, now: datetime) -> str | None:
+def denial(row: DownloadLicense, now: datetime, *, events=None, files=None) -> str | None:
     """Compare live state independently of the scheduler and of the last validated visibility version."""
     if row.deleted_at:
         return "deleted"
     if row.revoked_at:
         return row.revoke_reason or "session_revoked"
+    if events is not None:
+        # The validation page has already locked and authenticated this family.
+        return media_denial(row, events=events, files=files)
     if not row.session.user.is_active:
         return "account_inactive"
     if row.session.user_id != row.user_id or family_error(row.session, now):
@@ -146,7 +149,7 @@ def denial(row: DownloadLicense, now: datetime) -> str | None:
     return media_denial(row)
 
 
-def media_denial(row: DownloadLicense) -> str | None:
+def media_denial(row: DownloadLicense, *, events=None, files=None) -> str | None:
     """Distinguish an unavailable association from an immutable media replacement."""
     asset = row.video_asset
     if not asset:
@@ -155,20 +158,32 @@ def media_denial(row: DownloadLicense) -> str | None:
         return "detached"
     if asset.media_version != row.media_version:
         return "media_changed"
+    if events is not None:
+        if row.event_id not in events:
+            return "unpublished"
+        return rendition_denial(row, events[row.event_id].playable_video(), files)
     if not scoped_events(row.session.user, client="mobile").filter(pk=row.event_id).exists():
         return "unpublished"
     selected = playable_asset_for(row.session.user, asset.event, client="mobile")
     return rendition_denial(row, selected)
 
 
-def rendition_denial(row: DownloadLicense, selected: VideoAsset | None) -> str | None:
+def rendition_denial(row: DownloadLicense, selected: VideoAsset | None, files=None) -> str | None:
     """Check the stored association against the currently downloadable MP4."""
     if not selected or selected.pk != row.video_asset_id:
         return "not_supported"
     rendition = row.rendition
-    if not rendition or not variants(selected).filter(pk=rendition.pk).exists() or not available(rendition):
+    if (
+        not rendition or rendition.video_asset_id != selected.pk or rendition.media_version != selected.media_version
+        or rendition.kind != "mp4" or rendition.status != "READY"
+    ):
         return "deleted"
-    return None
+    if files is None:
+        return None if available(rendition) else "deleted"
+    if rendition.pk not in files:
+        rendition.video_asset = selected
+        files[rendition.pk] = available(rendition)
+    return None if files[rendition.pk] else "deleted"
 
 
 def require_live(row: DownloadLicense | None, *, replay=False) -> None:
