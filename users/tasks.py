@@ -1,5 +1,3 @@
-from datetime import timedelta
-
 from celery import shared_task
 
 from django.core.cache import cache
@@ -7,8 +5,8 @@ from django.core.management import call_command
 from django.db import transaction
 from django.utils import timezone
 
-from events.models import ViewReceipt
-from users.models import DeviceRegistrationReceipt, DeviceSession, ReattestProofUse, UserDevice
+from users import retention
+from users.models import DeviceSession, UserDevice
 from users.push.delivery import send_due
 from users.push.publication import fan_out, repair_publications
 from users.sessions import close_family
@@ -41,10 +39,19 @@ def expire_stale_sessions():
 def prune_credentials():
     """Retire expired token records and receipts older than the offline retry window."""
     call_command("flushexpiredtokens")
-    now = timezone.now()
-    ReattestProofUse.objects.filter(retain_until__lt=now).delete()
-    for model in (DeviceRegistrationReceipt, ViewReceipt):
-        model.objects.filter(created_at__lt=now - timedelta(days=31)).delete()
+    retention.prune_receipts(timezone.now())
+
+
+@shared_task
+def prune_engagement():
+    """Keep bounded personal and transport history."""
+    retention.prune_engagement(timezone.now())
+
+
+@shared_task
+def reconcile_licences(full=False):
+    """Check changed catalog epochs frequently and all outstanding rights daily."""
+    return retention.reconcile_licences(full)
 
 
 @shared_task(ignore_result=True)

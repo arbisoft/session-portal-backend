@@ -382,3 +382,8 @@ CELERY_TASK_ROUTES = {
         'users.tasks.deliver_notifications', 'users.push.revoke.send_revoke',
     )
 }
+CELERY_BEAT_SCHEDULE.update({
+    'prune-engagement': {'task': 'users.tasks.prune_engagement', 'schedule': 86400},
+    'reconcile-licences': {'task': 'users.tasks.reconcile_licences', 'schedule': 600},
+    'reconcile-all-licences': {'task': 'users.tasks.reconcile_licences', 'schedule': 86400, 'args': (True,)},
+})
