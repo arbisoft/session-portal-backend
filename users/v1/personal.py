@@ -26,10 +26,10 @@ class PersonalAccessScheme(SimpleJWTScheme):
 
 
 class PersonalSchema(AutoSchema):
-    """Include the generation guard on DELETE, which spectacular normally omits."""
+    """Require complete account mutations even on PATCH and DELETE."""
 
     def _get_request_body(self, direction="request"):
-        if self.method == "DELETE":
+        if self.method in ("PATCH", "DELETE"):
             schema = self.resolve_serializer(self.get_request_serializer(), direction).ref
             return {"required": True, "content": {"application/json": {"schema": schema}}}
         return super()._get_request_body(direction)

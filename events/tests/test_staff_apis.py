@@ -623,7 +623,7 @@ class TestOpenAPISchema:
         """ The stream documents 404 and 416 as responses without a body, next to the binary 200 and 206 """
         responses = schema['paths']['/api/v1/events/videoasset/{event_slug}/stream/']['get']['responses']
 
-        assert sorted(responses) == ['200', '206', '404', '416']
+        assert sorted(responses) == ['200', '206', '401', '404', '409', '416', '426']
         assert 'content' not in responses['404']
         assert 'content' not in responses['416']
         assert 'video/*' in responses['206']['content']

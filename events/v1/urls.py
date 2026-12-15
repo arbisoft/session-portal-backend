@@ -21,8 +21,8 @@ urlpatterns = [
     path("videoasset/<slug:event_slug>/download-options/", DownloadOptionsView.as_view(), name="download-options"),
     re_path(
         r"^videoasset/(?P<event_slug>[-a-zA-Z0-9_]+)/hls/"
-        r"(?P<object_name>master[.]m3u8|v/[0-9]+[.]m3u8|s/[0-9]+/(?:init[.]mp4|[0-9]+[.]m4s)"
-        r"|sub/[a-z]{2}[.]m3u8|sub/[a-z]{2}/[0-9]+[.]vtt)$",
+        r"(?P<object_name>(?:master[.]m3u8|v/[0-9]+[.]m3u8|s/[0-9]+/(?:init[.]mp4|[0-9]+[.]m4s)"
+        r"|sub/[a-z]{2}[.]m3u8|sub/[a-z]{2}/[0-9]+[.]vtt))$",
         HlsView.as_view(), name="hls",
     ),
     path("videoasset/<slug:event_slug>/playback/", PlaybackView.as_view(), name="playback"),

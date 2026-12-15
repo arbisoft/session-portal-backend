@@ -244,7 +244,11 @@ class CaptionView(MediaView):
         "Request the signed poster URL unchanged. The image GET or HEAD negotiates WebP (default) or JPEG "
         "using Accept, independently of the catalog request. Send Accept: image/jpeg for JPEG."
     ),
-    parameters=[OpenApiParameter("Accept", str, OpenApiParameter.HEADER, description="image/webp or image/jpeg")],
+    parameters=[
+        OpenApiParameter("Accept", str, OpenApiParameter.HEADER, description="image/webp or image/jpeg"),
+        OpenApiParameter("width", str, OpenApiParameter.PATH, enum=["320", "640", "1280"]),
+        OpenApiParameter("ext", str, OpenApiParameter.PATH, enum=["webp", "jpg"]),
+    ],
     responses={(200, "image/webp"): OpenApiTypes.BINARY, (200, "image/jpeg"): OpenApiTypes.BINARY, 406: None},
 )
 class ThumbnailView(MediaView):

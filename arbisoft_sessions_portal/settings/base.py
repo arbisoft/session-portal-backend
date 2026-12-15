@@ -389,6 +389,10 @@ for handler in LOGGING.get('handlers', {}).values():
     handler.setdefault('filters', []).insert(0, 'safe')
 
 SPECTACULAR_SETTINGS = {
+    'POSTPROCESSING_HOOKS': [
+        'drf_spectacular.hooks.postprocess_schema_enums',
+        'users.v1.schema.mobile_contract',
+    ],
     'APPEND_COMPONENTS': {'securitySchemes': {
         'downloadGrant': {'type': 'apiKey', 'in': 'query', 'name': 'dt'},
     }},

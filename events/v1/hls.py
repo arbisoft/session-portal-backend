@@ -13,10 +13,12 @@ from django.http import HttpResponse
 from events.grants import safe_name
 from events.models import HlsPackage
 from events.services.hls import MASTER, Status, enabled
+from events.v1.download_serializers import DownloadErrorSerializer
 from events.v1.playback import MediaView
 from users.errors import MobileError
 from users.models import UserDevice
 
+PLAYLIST = "application/vnd.apple.mpegurl"
 TYPES = {".mp4": "video/mp4", ".m4s": "video/iso.segment", ".vtt": "text/vtt"}
 
 
@@ -72,7 +74,15 @@ def rewrite(text, route, inventory, base, token):
     return "\n".join(lines) + "\n"
 
 
-@extend_schema(responses=OpenApiTypes.BINARY)
+@extend_schema(
+    responses={
+        (200, PLAYLIST): OpenApiTypes.STR,
+        **{(status, mime): OpenApiTypes.BINARY for status in (200, 206) for mime in TYPES.values()},
+        404: DownloadErrorSerializer,
+        412: None,
+        416: None,
+    }
+)
 class HlsView(MediaView):
     """Recheck the family and epochs on every playlist, fragment and subtitle request."""
 
@@ -102,7 +112,7 @@ class HlsView(MediaView):
             base = f"{settings.PUBLIC_API_ORIGIN}/api/v1/events/videoasset/{event_slug}/hls/"
             with storage.open(name, "r") as playlist:
                 content = rewrite(playlist.read(), route, job.inventory, base, request.query_params["st"])
-            return HttpResponse(content, content_type="application/vnd.apple.mpegurl")
+            return HttpResponse(content, content_type=PLAYLIST)
         response = self.deliver(request, SimpleNamespace(name=name, storage=storage), asset, self.directory)
         if response.status_code in (200, 206):
             response["Content-Type"] = TYPES[Path(name).suffix]
