@@ -146,6 +146,20 @@ def save_asset(asset, args, kwargs):
         queue_normalisation(asset.pk)
 
 
+def start_conversion(pk: int) -> VideoAsset | None:
+    """Start the clock once per source, without extending it on redelivery."""
+    pending = VideoAsset.objects.filter(pk=pk, status="PROCESSING")
+    asset = pending.first()
+    if not asset or not asset.video_file:
+        return None
+    if asset.conversion_started_at is None:
+        asset.conversion_started_at = timezone.now()
+        unchanged = pending.filter(media_version=asset.media_version, conversion_started_at=None)
+        if not unchanged.update(conversion_started_at=asset.conversion_started_at):
+            return None
+    return asset
+
+
 def increment_view_count(asset):
     """Recheck both epochs after waiting for the operation lock, before recording a view."""
     locked = (

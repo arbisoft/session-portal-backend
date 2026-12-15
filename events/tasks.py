@@ -16,7 +16,7 @@ from django.utils import timezone
 
 from events.media import TranscodeError, ingest_source
 from events.models import VideoAsset
-from events.services.eligibility import change_asset
+from events.services.eligibility import change_asset, start_conversion
 from events.v1.uploads import cleanup_sessions, conversion_claim, finalize_session, release_idle_connection
 
 logger = logging.getLogger("asp_api")
@@ -157,13 +157,9 @@ def normalise_asset(pk):
 )
 def normalise_upload(pk: int) -> None:
     """Convert a committed upload outside row locks and ignore live or settled deliveries."""
-    asset = VideoAsset.objects.filter(pk=pk, status="PROCESSING").first()
-    if not asset or not asset.video_file:
+    asset = start_conversion(pk)
+    if not asset:
         return
-    if asset.conversion_started_at is None:
-        VideoAsset.objects.filter(
-            pk=pk, status="PROCESSING", media_version=asset.media_version, conversion_started_at=None,
-        ).update(conversion_started_at=timezone.now())
     with conversion_claim(asset.video_file.path) as claimed:
         if not claimed:
             return
