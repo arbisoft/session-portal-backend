@@ -18,8 +18,14 @@ from django.utils import timezone
 from events import renditions, thumbnails
 from events.media import TranscodeError, ingest_source
 from events.models import DownloadAttempt, TransferClaim, VideoAsset
-from events.services import media_work
-from events.services.eligibility import change_asset, clean_retired, start_conversion
+from events.services.eligibility import (
+    change_asset,
+    clean_retired,
+    finish_media_work,
+    recover_media_requests,
+    start_conversion,
+    start_media_work,
+)
 from events.services.validation import reconcile
 from events.v1.uploads import cleanup_sessions, conversion_claim, finalize_session, release_idle_connection
 from users.models import DeviceSession
@@ -211,7 +217,7 @@ def run_media_work(asset: VideoAsset, kind: str, requested: str | None) -> None:
         return
     field = asset.video_file if kind == "rendition" else asset.thumbnail
     with conversion_claim(field.path, allow_unreadable=True) as claimed:
-        if not claimed or not media_work.start(asset, kind):
+        if not claimed or not start_media_work(asset, kind):
             return
         try:
             if kind == "rendition":
@@ -222,7 +228,7 @@ def run_media_work(asset: VideoAsset, kind: str, requested: str | None) -> None:
         except (OSError, ValueError, TranscodeError, DecompressionBombError):
             logger.exception("Media processing failed kind=%s asset=%s", kind, asset.pk)
             success = False
-        media_work.finish(asset, kind, success)
+        finish_media_work(asset, kind, success)
 
 
 @shared_task(**MEDIA_TASK)
@@ -247,7 +253,7 @@ def generate_thumbnails(video_asset_id: int, requested: str | None = None) -> No
 def recover_media_work() -> None:
     """Recover missed dispatches, interrupted conversions and failed file cleanup."""
     for kind in ("rendition", "thumbnail"):
-        media_work.recover(kind)
+        recover_media_requests(kind)
     clean_retired()
 
 

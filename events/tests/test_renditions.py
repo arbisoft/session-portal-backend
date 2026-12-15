@@ -205,7 +205,7 @@ def test_failure_budget_and_manual_restart(source, kind):
     else:
         task, args = generate_renditions, (asset.pk, asset.media_version)
         failure = patch("events.renditions.inspect_or_fail", return_value={"compatible": False})
-    with failure as process, patch("events.services.media_work.logger") as alert:
+    with failure as process, patch("events.services.eligibility.logger") as alert:
         for attempt in range(1, 4):
             start = timezone.now()
             task(*args)
@@ -248,7 +248,7 @@ def test_queue_lease_and_stale_delivery(source, django_capture_on_commit_callbac
         asset = change_asset(source.pk, playable_on_mobile=True)
     args = send.call_args.args
     with patch.object(generate_renditions, "delay") as resend:
-        with patch("events.services.media_work.timezone.now", return_value=timezone.now() + timedelta(hours=4)):
+        with patch("events.services.eligibility.timezone.now", return_value=timezone.now() + timedelta(hours=4)):
             recover_media_work()
             resend.assert_not_called()
         VideoAsset.objects.filter(pk=asset.pk).update(rendition_dispatched_at=timezone.now() - timedelta(days=2))
@@ -259,3 +259,18 @@ def test_queue_lease_and_stale_delivery(source, django_capture_on_commit_callbac
     with patch("events.renditions.inspect_or_fail") as probe:
         generate_renditions(*args)
         probe.assert_not_called()
+
+
+def test_failed_send_releases_dispatch(source, django_capture_on_commit_callbacks):
+    """An unavailable broker consumes no attempts and leaves work immediately recoverable."""
+    with (
+        patch.object(generate_renditions, "delay", side_effect=OSError),
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        asset = change_asset(source.pk, playable_on_mobile=True)
+    asset.refresh_from_db()
+    assert asset.rendition_requested_at and not asset.rendition_dispatched_at and not asset.rendition_attempts
+    with patch.object(generate_renditions, "delay") as send:
+        recover_media_work()
+        recover_media_work()
+        send.assert_called_once_with(asset.pk, asset.media_version, ANY)

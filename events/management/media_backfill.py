@@ -4,7 +4,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from events.models import VideoAsset
-from events.services.media_work import request_media_work
+from events.services.eligibility import request_media_work
 
 
 class MediaBackfill(BaseCommand):
