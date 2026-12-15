@@ -57,6 +57,21 @@ def save_event(event, args, kwargs):
         touch(event)
 
 
+def convert_attachment(asset, changes):
+    """Keep conversion inside the same media epoch as attachment replacement."""
+    if (caption := changes.get("captions_file")) and str(caption).lower().endswith(".srt"):
+        asset.captions_file = caption
+        changes["captions_file"] = converted_name(asset.pk, asset.captions_file)
+
+
+def touch_associations(events, asset, replacement):
+    """Invalidate both sides of a move and schedule the newly playable recording."""
+    for event in events:
+        if event.first_eligible_at and event.pk == asset.event_id and replacement:
+            queue_current(event)
+        touch(event)
+
+
 @transaction.atomic
 def change_asset(pk, *, expected=None, **changes):
     """Compare the source again after long conversions and lock both sides of a move."""
@@ -68,9 +83,7 @@ def change_asset(pk, *, expected=None, **changes):
     asset = VideoAsset.objects.select_for_update().filter(pk=pk, **original).filter(**(expected or {})).first()
     if not asset:
         return None
-    if (caption := changes.get("captions_file")) and str(caption).lower().endswith(".srt"):
-        asset.captions_file = caption
-        changes["captions_file"] = converted_name(pk, asset.captions_file)
+    convert_attachment(asset, changes)
     moved = "event_id" in changes and changes["event_id"] != asset.event_id
     if moved:
         revoke_licenses(timezone.now(), "detached", video_asset_id=pk)
@@ -94,10 +107,7 @@ def change_asset(pk, *, expected=None, **changes):
     models.Model.save(
         asset, update_fields={*changes, "modified", "association_id", "media_version", "playable_on_mobile"}
     )
-    for event in events:
-        if event.first_eligible_at and event.pk == asset.event_id and (moved or changes.get("status") == "READY"):
-            queue_current(event)
-        touch(event)
+    touch_associations(events, asset, moved or changes.get("status") == "READY")
     return asset
 
 

@@ -70,11 +70,11 @@ def account(monkeypatch):
     DownloadLicense.objects.create(
         session=family,
         user=family.user,
+        transfer_id=uuid.uuid4(),
         event_id=1,
         association_id=uuid.uuid4(),
         media_version=1,
         validated_visibility_version=1,
-        transfer_id=uuid.uuid4(),
         offline_valid_until=timezone.now() + timedelta(days=7),
     )
     return family.user
