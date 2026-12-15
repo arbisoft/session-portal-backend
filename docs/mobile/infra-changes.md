@@ -2,7 +2,7 @@
 
 **Release blocked** pending the [paired session-portal-internal change](session-portal-internal-be-0.md) for BE-0.7, BE-0.10 and BE-0.13. Keep BE-0 open until that change merges and its acceptance checks pass.
 
-Apply in the infrastructure repository through its normal review process. These are BE-0 excerpts. Production A remains VPN-only. Review runs on a separate registrable domain, VM, network and data plane, with no production credentials or VPN routes. Never enable a public staff include based on this document. Review has synthetic review_only rows only, no production data imports, Google, web frontend, staff login or remote notification providers.
+Apply in the infrastructure repository through its normal review process. These excerpts cover BE-0 and downloads. Production A remains VPN-only. Review runs on a separate registrable domain, VM, network and data plane, with no production credentials or VPN routes. Never enable a public staff include based on this document. Review has synthetic review_only rows only, no production data imports, Google, web frontend, staff login or remote notification providers.
 
 ## Google binding gate
 
@@ -62,19 +62,19 @@ services:
       replicas: 1
   media:
     <<: *backend
-    entrypoint: [nice, -n, "10", celery, -A, arbisoft_sessions_portal, worker, -Q, media, --concurrency=1, -l, info]
+    entrypoint: [nice, -n, "10", ionice, -c3, celery, -A, arbisoft_sessions_portal, worker, -Q, media, --concurrency=1, -l, info]
   push:
     <<: *backend
     entrypoint: [celery, -A, arbisoft_sessions_portal, worker, -Q, push, -l, info]
 ```
 
-Set the same `VIDEO_TRANSCODE_TIMEOUT_SECONDS` on every worker sharing the Redis broker. The broker visibility timeout covers three passes (source decode, conversion and output decode) plus one hour of grace, 16 hours by default. A lost worker connection can delay redelivery for that long.
+Set the same `VIDEO_TRANSCODE_TIMEOUT_SECONDS` on every worker sharing the Redis broker. The broker visibility timeout covers the source decode and two encode/decode pairs plus one hour of grace, 26 hours by default. A lost worker connection can delay redelivery for that long.
 
 Keep the default celery queue worker for the heartbeat, cleanup and ordinary jobs. Pre-create writable volume directories and verify the rendered environment inside each container. The VPN probe GET /api/v1/health/ checks Postgres, cache and broker. Alert on a 503 or beat=false for three minutes. Check one scheduler process and the expiry of the beat:heartbeat cache key. Do not provision APNs or FCM secrets on review.
 
 ## nginx
 
-Mount the media volume read-only at the same absolute ASPB_HOST_MEDIA_ROOT path inside nginx. Bind /run/nginx-error:/run/nginx-error in the nginx container volumes. Start the restricted Unix datagram sink before nginx. Keep this http-context configuration in the generated include. The external manifest contains only the BE-0 review routes. Expand it with each subsequent approved release. Do not use a broad /api/v1/ allow rule.
+Mount the media volume read-only at the same absolute ASPB_HOST_MEDIA_ROOT path inside nginx. Bind /run/nginx-error:/run/nginx-error in the nginx container volumes. Start the restricted Unix datagram sink before nginx. Keep this http-context configuration in the generated include. The external manifest includes the review download routes. Expand it with each subsequent approved release. Do not use a broad /api/v1/ allow rule.
 
 ```nginx
 map $request_uri $route_id {
@@ -95,14 +95,22 @@ map $request_uri $route_id {
     ~^/api/v1/events/videoasset/[-A-Za-z0-9_]+/view/([?]|$) view;
     ~^/api/v1/events/videoasset/[-A-Za-z0-9_]+/playback/([?]|$) playback;
     ~^/api/v1/events/videoasset/[-A-Za-z0-9_]+/stream/([?]|$) stream;
+    ~^/api/v1/events/videoasset/[-A-Za-z0-9_]+/download-options/([?]|$) download_options;
+    ~^/api/v1/me/downloads/([?]|$) download_issue;
+    ~^/api/v1/me/downloads/validate/([?]|$) download_validate;
+    "~^/api/v1/me/downloads/by-transfer/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/([?]|$)" download_abort;
+    "~^/api/v1/me/downloads/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/([?]|$)" download_delete;
+    "~^/api/v1/me/downloads/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/renew-url/([?]|$)" download_renew;
+    "~^/api/v1/me/downloads/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/file/([?]|$)" download_file;
     ~^/api/v1/events/videoasset/[-A-Za-z0-9_]+/captions/en[.]vtt([?]|$) caption;
     ~^/api/v1/events/videoasset/[-A-Za-z0-9_]+/thumbnail/(320|640|1280)[.](webp|jpg)([?]|$) thumbnail;
 }
 map "$request_method:$route_id" $review_ok {
     default 0;
-    ~^GET:(config|profile|events|tags|playlists|recommendations|detail|playback)$ 1;
-    ~^POST:(review_login|refresh|logout|revoke|view)$ 1;
-    ~^(GET|HEAD|OPTIONS):(stream|caption|thumbnail)$ 1;
+    ~^GET:(config|profile|events|tags|playlists|recommendations|detail|playback|download_options)$ 1;
+    ~^POST:(review_login|refresh|logout|revoke|view|download_issue|download_validate|download_renew)$ 1;
+    ~^DELETE:(download_delete|download_abort)$ 1;
+    ~^(GET|HEAD|OPTIONS):(stream|caption|thumbnail|download_file)$ 1;
 }
 map $request_uri $unsafe_path {
     default 0;
@@ -156,7 +164,7 @@ location ^~ /api/ {
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Accel-Capable "";
     proxy_pass http://asp_backend;
-    location ~ ^/api/v1/events/videoasset/[-A-Za-z0-9_]+/(stream/|captions/en[.]vtt|thumbnail/(320|640|1280)[.](webp|jpg))$ {
+    location ~ "^/api/v1/(me/downloads/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/file/|events/videoasset/[-A-Za-z0-9_]+/(stream/|captions/en[.]vtt|thumbnail/(320|640|1280)[.](webp|jpg)))$" {
         {% if asp_review %}
         if ($review_ok = 0) { return 404; }
         {% else %}
@@ -167,6 +175,10 @@ location ^~ /api/ {
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_next_upstream off;
+        proxy_cache off;
+        gzip off;
+        proxy_set_header Accept-Encoding "";
         proxy_set_header X-Accel-Capable 1;
         proxy_pass http://asp_backend;
     }
@@ -179,6 +191,9 @@ location ^~ /_protected/{{ location }}/ {
     disable_symlinks on;
     autoindex off;
     sendfile on;
+    gzip off;
+    max_ranges 1;
+    types { video/mp4 mp4; text/vtt vtt; image/webp webp; image/jpeg jpg jpeg; }
     etag on;
     include security_headers.conf;
     add_header Cache-Control "private, no-store" always;
@@ -216,7 +231,7 @@ location / { return 404; }
 {% endif %}
 ```
 
-Do not configure nginx to intercept Django errors. Keep native Range, If-Range and strong If-Match processing enabled. The response to an invalid validator must be 412 with zero media bytes. For grants verify wildcard CORS without credentials on 200 and 206. OPTIONS must return 204, GET/HEAD/OPTIONS, Range and If-Range, and max-age 86400. Enforce the 16 MiB chunk limit or larger on the VPN upload location. The raw video alias is absent in this Phase 3a example.
+Do not configure nginx to intercept Django errors. Keep built-in proxy error pages at their default small sizes. Disable custom error documents and redirects for these locations. Test response sizes on 400, 401, 403, 404, 409, 410, 412, 416, 429 and 5xx through every hop. The maximum failed response body is 4096 bytes. Strip no Range or If-Match headers. Preserve duplicate Range values for rejection or reject them at ingress. Never expose internal aliases to direct callers. Keep native Range, If-Range and strong If-Match processing enabled. The response to an invalid validator must be 412 with zero media bytes. For grants verify wildcard CORS without credentials on 200 and 206. OPTIONS must return 204, GET/HEAD/OPTIONS, Range and If-Range, and max-age 86400. Enforce the 16 MiB chunk limit or larger on the VPN upload location. The raw video alias is absent in this Phase 3a example.
 
 Use a separate Vector socket transform with no raw input sink or debug tap. This example retains only an allowlisted level and category. Match the request against the same generated route map if retaining a route label. Drop unknown records and never persist the raw message. Re-test a worker sentinel after each socket rotation.
 

@@ -4,7 +4,7 @@ ARG UID=1000
 ARG GID=1000
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ffmpeg \
+      ffmpeg util-linux \
     && apt-get clean all \
     && rm -rvf /var/lib/apt/* /var/cache/apt/* \
     && find / -type d -name "__pycache__" -exec rm -rv {} + 2>/dev/null || true

@@ -32,6 +32,8 @@ erDiagram
     MediaRendition |o--o{ DownloadLicense : identifies
     DeviceSession ||--o{ DownloadLicense : authorizes
     auth_User ||--o{ DownloadLicense : holds
+    DeviceSession ||--o{ TransferClaim : reserves
+    DownloadLicense |o--o| TransferClaim : fulfills
 
     auth_User {
         int id PK
@@ -81,6 +83,14 @@ erDiagram
         uuid association_id
         integer media_version
         boolean playable_on_mobile
+        datetime rendition_requested_at
+        datetime rendition_dispatched_at
+        integer rendition_attempts
+        string rendition_status
+        datetime thumbnail_requested_at
+        datetime thumbnail_dispatched_at
+        integer thumbnail_attempts
+        string thumbnail_status
         datetime created
         datetime modified
     }
@@ -267,6 +277,19 @@ erDiagram
         string status
         string sha256
     }
+    DownloadAttempt {
+        uuid attempt_id PK
+        datetime expires_at
+    }
+    TransferClaim {
+        bigint id PK
+        uuid session_id FK
+        uuid transfer_id
+        uuid license_id FK,UK
+        string state
+        string request_hash
+        datetime updated_at
+    }
     DownloadLicense {
         uuid id PK
         uuid transfer_id
@@ -279,6 +302,8 @@ erDiagram
         int media_version
         bigint revision
         bigint validated_visibility_version
+        datetime snapshot_modified
+        datetime deleted_at
         datetime offline_valid_until
         datetime revoked_at
         string revoke_reason

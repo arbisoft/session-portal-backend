@@ -59,7 +59,7 @@ services:
     networks:
       - asp-network
 
-  celery:
+  celery: &worker
     container_name: celery
     restart: always
     build:
@@ -78,6 +78,11 @@ services:
       - asp-uploads:/app/arbisoft_sessions_portal/uploads_tmp
     networks:
       - asp-network
+
+  media:
+    <<: *worker
+    container_name: asp-media
+    command: nice -n 10 ionice -c3 celery -A arbisoft_sessions_portal worker -Q media --concurrency=1 -l info
 
   celery-beat:
     container_name: celery-beat

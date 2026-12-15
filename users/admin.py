@@ -4,6 +4,7 @@ from django.contrib.auth.admin import UserAdmin
 
 from users.forms import CustomUserCreationForm
 from users.models import DeviceSession, MobileAppConfig, UserProfile
+from users.sessions import revoke_user_sessions
 
 User = get_user_model()
 
@@ -18,6 +19,12 @@ class CustomUserAdmin(UserAdmin):
         }),
     )
     search_fields = ['first_name', 'last_name', 'email']
+
+    def save_model(self, request, obj, form, change):
+        """Close access in the admin transaction before committing a deactivation."""
+        if change and "is_active" in form.changed_data and not obj.is_active:
+            revoke_user_sessions(obj.pk)
+        super().save_model(request, obj, form, change)
 
 
 admin.site.unregister(User)

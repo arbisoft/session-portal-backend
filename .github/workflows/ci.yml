@@ -51,6 +51,12 @@ jobs:
         TOXENV: ${{ matrix.toxenv }}
       run: tox
 
+    - name: Require nginx for protected media integration tests
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y nginx
+        nginx -v
+
     - name: Run Tests
       run: |
         pytest --cov --cov-report=term

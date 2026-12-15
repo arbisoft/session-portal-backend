@@ -267,6 +267,14 @@ class VideoAsset(models.Model):
     association_id = models.UUIDField(default=uuid.uuid4, editable=False)
     media_version = models.PositiveIntegerField(default=1, editable=False)
     playable_on_mobile = models.BooleanField(default=False, editable=False)
+    rendition_requested_at = models.DateTimeField(null=True, editable=False, db_index=True)
+    rendition_dispatched_at = models.DateTimeField(null=True, editable=False)
+    rendition_attempts = models.PositiveSmallIntegerField(db_default=0, default=0, editable=False)
+    rendition_status = models.CharField(max_length=12, null=True, editable=False)
+    thumbnail_requested_at = models.DateTimeField(null=True, editable=False, db_index=True)
+    thumbnail_dispatched_at = models.DateTimeField(null=True, editable=False)
+    thumbnail_attempts = models.PositiveSmallIntegerField(db_default=0, default=0, editable=False)
+    thumbnail_status = models.CharField(max_length=12, null=True, editable=False)
     created = models.DateTimeField(auto_now_add=True)
     modified = models.DateTimeField(auto_now=True)
 
@@ -403,6 +411,14 @@ class MediaRendition(models.Model):
     size_bytes = models.BigIntegerField(default=0)
     sha256 = models.CharField(max_length=64, blank=True)
 
+    def __str__(self):
+        return f"{self.video_asset_id}/{self.media_version}/{self.label}"
+
+    @property
+    def source_file(self):
+        """Original references the certified asset without duplicating its bytes."""
+        return self.video_asset.video_file if self.label == "original" and self.video_asset_id else self.file
+
     class Status(models.TextChoices):
         """Track availability independently for each encoded variant."""
         PENDING = "PENDING"
@@ -439,9 +455,13 @@ class DownloadLicense(models.Model):
     offline_valid_until = models.DateTimeField()
     last_validated_at = models.DateTimeField(null=True)
     validated_visibility_version = models.PositiveBigIntegerField()
+    snapshot_modified = models.DateTimeField(null=True)
     revoked_at = models.DateTimeField(null=True)
     revoke_reason = models.CharField(max_length=24, blank=True)
     deleted_at = models.DateTimeField(null=True)
+
+    def __str__(self):
+        return str(self.pk)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["session", "transfer_id"], name="uniq_transfer")]
@@ -459,3 +479,39 @@ class DownloadLicense(models.Model):
 
             enforce_review_limit(self)
         super().save(*args, **kwargs)
+
+
+class TransferClaim(models.Model):
+    """Serialize a native reservation with cancellation, including cancellation before issue."""
+
+    class State(models.TextChoices):
+        """Issuing exists only within the issuing transaction."""
+        ISSUING = "issuing"
+        ISSUED = "issued"
+        CANCELLED = "cancelled"
+
+    session = models.ForeignKey("users.DeviceSession", on_delete=models.CASCADE)
+    transfer_id = models.UUIDField()
+    state = models.CharField(max_length=10, choices=State.choices)
+    request_hash = models.CharField(max_length=64, blank=True)
+    license = models.OneToOneField(DownloadLicense, null=True, on_delete=models.SET_NULL)
+    updated_at = models.DateTimeField(auto_now=True, db_index=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["session", "transfer_id"], name="uniq_transfer_claim")]
+
+    def __str__(self):
+        return f"{self.transfer_id} ({self.state})"
+
+
+class DownloadAttempt(models.Model):
+    """One admission across media objects, servers and transparent transport retries."""
+
+    attempt_id = models.UUIDField(primary_key=True)
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        db_table = "download_attempt"
+
+    def __str__(self):
+        return str(self.attempt_id)

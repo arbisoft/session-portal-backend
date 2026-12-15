@@ -37,6 +37,7 @@ urlpatterns = [
     path('api/redoc/', SpectacularRedocView.as_view(url_name='schema'), name='redoc'),
 
     path('admin/', admin.site.urls),
+    path('api/v1/me/downloads/', include('events.v1.download_urls')),
     path('api/v1/users/', include('users.v1.urls')),
     path('api/v1/events/', include('events.v1.urls')),
 ]

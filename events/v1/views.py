@@ -16,6 +16,7 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from django.db import transaction
+from django.utils.cache import patch_vary_headers
 
 from events.models import Event, Playlist, Tag, VideoAsset, ViewReceipt
 from events.services.eligibility import increment_view_count
@@ -66,10 +67,16 @@ def session_response(session, http_status=status.HTTP_200_OK) -> Response:
     return response
 
 
-class SharedRead:  # pylint: disable=too-few-public-methods
+class SharedRead(APIView):
     """Allow authenticated catalog reads from web or mobile."""
     authentication_classes = [MobileJWTAuthentication]
     http_method_names = ["get"]
+
+    def finalize_response(self, *args, **kwargs):
+        """Keep catalog variants distinct for clients negotiating the JSON response."""
+        response = super().finalize_response(*args, **kwargs)
+        patch_vary_headers(response, ["Accept"])
+        return response
 
 
 class EventsListView(SharedRead, ListAPIView):

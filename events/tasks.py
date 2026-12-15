@@ -8,16 +8,28 @@ from urllib.parse import urlparse
 
 import requests
 from celery import shared_task
+from PIL.Image import DecompressionBombError
 
 from django.conf import settings
 from django.core.files import File
 from django.db import DatabaseError, transaction
 from django.utils import timezone
 
+from events import renditions, thumbnails
 from events.media import TranscodeError, ingest_source
-from events.models import VideoAsset
-from events.services.eligibility import change_asset, start_conversion
+from events.models import DownloadAttempt, TransferClaim, VideoAsset
+from events.services.eligibility import (
+    change_asset,
+    clean_retired,
+    finish_media_work,
+    recover_media_requests,
+    start_conversion,
+    start_media_work,
+)
+from events.services.validation import reconcile
 from events.v1.uploads import cleanup_sessions, conversion_claim, finalize_session, release_idle_connection
+from users.models import DeviceSession
+from users.sessions import revoke_user_sessions
 
 logger = logging.getLogger("asp_api")
 
@@ -190,3 +202,77 @@ def fail_stale_uploads() -> int:
         except OSError:
             logger.exception("Could not check upload claim asset=%s", asset.pk)
     return failed
+
+
+MEDIA_TASK = {
+    "acks_late": True, "reject_on_worker_lost": True,
+    "autoretry_for": (DatabaseError,), "retry_backoff": 30, "retry_backoff_max": 300, "max_retries": 3,
+}
+
+
+def run_media_work(asset: VideoAsset, kind: str, requested: str | None) -> None:
+    """Fence delayed deliveries and serialize attempts without a transaction around conversion."""
+    due = getattr(asset, f"{kind}_requested_at")
+    if not due or due > timezone.now() or (requested and due.isoformat() != requested):
+        return
+    field = asset.video_file if kind == "rendition" else asset.thumbnail
+    with conversion_claim(field.path, allow_unreadable=True) as claimed:
+        if not claimed or not start_media_work(asset, kind):
+            return
+        try:
+            if kind == "rendition":
+                success = renditions.generate(asset)
+            else:
+                thumbnails.generate(asset)
+                success = True
+        except (OSError, ValueError, TranscodeError, DecompressionBombError):
+            logger.exception("Media processing failed kind=%s asset=%s", kind, asset.pk)
+            success = False
+        finish_media_work(asset, kind, success)
+
+
+@shared_task(**MEDIA_TASK)
+def generate_renditions(video_asset_id: int, media_version: int, requested: str | None = None) -> None:
+    """Ignore delayed messages for superseded or uncertified sources."""
+    asset = VideoAsset.objects.filter(
+        pk=video_asset_id, media_version=media_version, status="READY", playable_on_mobile=True,
+    ).first()
+    if asset and asset.video_file:
+        run_media_work(asset, "rendition", requested)
+
+
+@shared_task(**MEDIA_TASK)
+def generate_thumbnails(video_asset_id: int, requested: str | None = None) -> None:
+    """Generate all poster variants for the currently stored source."""
+    asset = VideoAsset.objects.filter(pk=video_asset_id).first()
+    if asset and asset.thumbnail:
+        run_media_work(asset, "thumbnail", requested)
+
+
+@shared_task
+def recover_media_work() -> None:
+    """Recover missed dispatches, interrupted conversions and failed file cleanup."""
+    for kind in ("rendition", "thumbnail"):
+        recover_media_requests(kind)
+    clean_retired()
+
+
+@shared_task
+def reconcile_licences(full: bool = False) -> int:
+    """Revoke inactive accounts even after bulk changes that bypass Django's save hooks."""
+    inactive = DeviceSession.objects.filter(user__is_active=False, revoked_at=None)
+    for user_id in inactive.values_list("user_id", flat=True).distinct().iterator():
+        revoke_user_sessions(user_id)
+    return reconcile(full)
+
+
+@shared_task
+def prune_download_attempts() -> None:
+    """Retain admissions for one full day beyond the signed expiry."""
+    DownloadAttempt.objects.filter(expires_at__lt=timezone.now() - timedelta(days=1)).delete()
+
+
+@shared_task
+def prune_transfer_claims() -> None:
+    """Outlive the native deletion outbox and preserve idempotency while a licence is retained."""
+    TransferClaim.objects.filter(updated_at__lt=timezone.now() - timedelta(days=31)).delete()

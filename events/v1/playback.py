@@ -1,19 +1,45 @@
+import logging
 import mimetypes
 
-from drf_spectacular.utils import OpenApiTypes, extend_schema
+from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema
 from rest_framework import serializers
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from django.conf import settings
 from django.http import HttpResponse
+from django.utils.cache import patch_vary_headers
 
 from events.grants import caption_url, issue, safe_name, verify
+from events.thumbnails import variant_name
+from events.v1.admission import admit, authenticate_download
+from events.v1.download_serializers import DownloadErrorSerializer
 from events.v1.streaming import IgnoreClientContentNegotiation, stream_file_field, video_playback_type
 from events.visibility import authorize_grant, resolve_asset
 from users.errors import MobileError
 from users.throttles import PlaybackThrottle
 from users.tokens import MobileJWTAuthentication, WebJWTAuthentication
+
+logger = logging.getLogger("asp_api")
+
+ADMISSION_PARAMETERS = [
+    OpenApiParameter("attempt", OpenApiTypes.UUID, description="Single-use cellular GET ID. Requires offset."),
+    OpenApiParameter("offset", OpenApiTypes.INT64, description="Decimal staged bytes. Requires attempt."),
+    OpenApiParameter(
+        "Range", str, OpenApiParameter.HEADER, description="Single bytes range, open-ended on resume."
+    ),
+    OpenApiParameter(
+        "If-Match", str, OpenApiParameter.HEADER, description="Strong serving ETag required on resume."
+    ),
+]
+MEDIA_ERRORS = {
+    400: DownloadErrorSerializer,
+    401: DownloadErrorSerializer,
+    409: None,
+    410: DownloadErrorSerializer,
+    412: None,
+    416: None,
+}
 
 
 class PlaybackSerializer(serializers.Serializer):
@@ -70,6 +96,8 @@ class MediaAuthentication(WebJWTAuthentication):
         if request.method == "OPTIONS":
             return None
         view = request.parser_context["view"]
+        if "dt" in request.query_params or view.purpose == "download":
+            return authenticate_download(request, view)
         if "st" not in request.query_params and view.purpose == "stream":
             return super().authenticate(request)
         if (
@@ -116,31 +144,63 @@ class MediaView(APIView):
         """Resolve a validated selector to its storage field."""
         return asset.video_file
 
-    def get(self, request, event_slug, **kwargs):
+    def get(self, request, event_slug=None, **kwargs):
         """Deliver a validated storage object using the trusted proxy marker when present."""
         grant = getattr(request, "granted_asset", None)
         asset = grant or resolve_asset(request, event_slug)
-        field = self.file(asset, **kwargs)
+        download = getattr(request, "download", None)
+        field = download.rendition.source_file if self.purpose == "download" else self.file(asset, **kwargs)
         name = safe_name(field.storage, field.name)
+        if download and not admit(request):
+            return HttpResponse(status=409)
+        directory = (
+            "videos" if self.purpose == "download" and download.rendition.label == "original" else self.directory
+        )
         if settings.MEDIA_SERVE_MODE == "xaccel" and request.headers.get("X-Accel-Capable") == "1":
             root = "media_cors" if grant else "media"
             response = HttpResponse(content_type=mimetypes.guess_type(name)[0] or "application/octet-stream")
-            response["X-Accel-Redirect"] = f"/_protected/{root}/{self.directory}/{name}"
+            response["X-Accel-Redirect"] = f"/_protected/{root}/{directory}/{name}"
         else:
             response = stream_file_field(request, field)
-        if grant:
-            response["Access-Control-Allow-Origin"] = "*"
-            response["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, Accept-Ranges"
+        if download and response.status_code in (200, 206):
+            response["Content-Disposition"] = "attachment"
+            response["Content-Type"] = "video/mp4" if self.purpose == "download" else "text/vtt"
+            if request.method == "GET":
+                logger.info(
+                    "Download admitted license=%s object=%s user=%s", download.pk, self.purpose, download.user_id
+                )
         return response
 
     def finalize_response(self, *args, **kwargs):
         response = super().finalize_response(*args, **kwargs)
         response["Cache-Control"] = "private, no-store"
+        if getattr(self.request, "granted_asset", None):
+            response["Access-Control-Allow-Origin"] = "*"
+            response["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, Accept-Ranges"
         response["X-Content-Type-Options"] = "nosniff"
         return response
 
 
-@extend_schema(responses=OpenApiTypes.BINARY)
+@extend_schema(
+    auth=[{"downloadGrant": []}],
+    parameters=ADMISSION_PARAMETERS,
+    responses={(200, "video/mp4"): OpenApiTypes.BINARY, (206, "video/mp4"): OpenApiTypes.BINARY, **MEDIA_ERRORS},
+)
+class DownloadFileView(MediaView):
+    """Stream an authorized MP4. A spent attempt returns empty 409, a changed validator returns 412."""
+
+    purpose = "download"
+    directory = "renditions"
+
+    def selector(self, **kwargs):
+        return f"me/downloads/{kwargs['license_id']}/file/"
+
+
+@extend_schema(
+    auth=[{"mediaGrant": []}, {"downloadGrant": []}],
+    parameters=ADMISSION_PARAMETERS,
+    responses={(200, "text/vtt"): OpenApiTypes.BINARY, (206, "text/vtt"): OpenApiTypes.BINARY, **MEDIA_ERRORS},
+)
 class CaptionView(MediaView):
     """Serve English WebVTT only after checking the signed language."""
 
@@ -158,9 +218,17 @@ class CaptionView(MediaView):
         return asset.captions_file
 
 
-@extend_schema(responses=OpenApiTypes.BINARY)
+@extend_schema(
+    auth=[{"mediaGrant": []}],
+    description=(
+        "Request the signed poster URL unchanged. The image GET or HEAD negotiates WebP (default) or JPEG "
+        "using Accept, independently of the catalog request. Send Accept: image/jpeg for JPEG."
+    ),
+    parameters=[OpenApiParameter("Accept", str, OpenApiParameter.HEADER, description="image/webp or image/jpeg")],
+    responses={(200, "image/webp"): OpenApiTypes.BINARY, (200, "image/jpeg"): OpenApiTypes.BINARY, 406: None},
+)
 class ThumbnailView(MediaView):
-    """Serve the stored poster for each signed size until variant generation is available."""
+    """Negotiate the representation only after authenticating the signed poster size."""
 
     purpose = "thumb"
     directory = "thumbnails"
@@ -172,4 +240,17 @@ class ThumbnailView(MediaView):
     def file(self, asset, **kwargs):
         if not asset.thumbnail:
             raise MobileError("not_found", 404)
-        return asset.thumbnail
+        field = asset.thumbnail
+        formats = {"image/webp": "webp", "image/jpeg": "jpg"}
+        preferred = self.request.get_preferred_type(formats)
+        if not preferred:
+            raise MobileError("not_acceptable", 406)
+        name = variant_name(asset, int(kwargs["width"]), formats[preferred])
+        if not field.storage.exists(name):
+            raise MobileError("not_found", 404)
+        return field.field.attr_class(asset, field.field, name)
+
+    def finalize_response(self, *args, **kwargs):
+        response = super().finalize_response(*args, **kwargs)
+        patch_vary_headers(response, ["Accept"])
+        return response

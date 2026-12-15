@@ -28,6 +28,7 @@ Setup guide to set up the project from scratch.
     - [Database setup](#database-setup)
     - [Migrate](#migrate)
     - [Run server](#run-server)
+    - [Offline media](#offline-media)
     - [Redis and Celery](#redis-and-celery)
     - [Run tests](#run-tests)
     - [Run linting](#run-linting)
@@ -216,6 +217,29 @@ $ python manage.py runserver
 
 `DJANGO_DEBUG` must be set in `.env` (see [Set up Environment Variables](#set-up-environment-variables)), otherwise `runserver` exits with "You must set settings.ALLOWED_HOSTS if DEBUG is False."
 
+### Offline media
+
+The media worker must share the backend media volume and database. Run a single beat scheduler. Install ffmpeg and ffprobe. The production Linux worker uses `nice -n 10 ionice -c3 celery -A arbisoft_sessions_portal worker -Q media --concurrency=1 -l info`. Keep the default queue on a separate worker.
+
+Apply migrations before backfilling. Run these commands off hours on the intended environment. Both accept `--dry-run` to count eligible inputs without sending work. Re-running is safe. The default batch size is five with a minute between batches, newest source first.
+
+```sh
+python manage.py backfill_renditions --batch 5 --sleep 60
+python manage.py backfill_thumbnails --batch 5 --sleep 60
+```
+
+Renditions require certified READY sources and at least 30% free on the output volume. Monitor the queue, storage alerts, failed renditions and outstanding `rendition_requested_at` and `thumbnail_requested_at` timestamps. Beat checks for missed dispatches hourly. Queued work is protected for the broker visibility timeout. Failed attempts become eligible after one hour and then two hours. On the third failure the worker clears the request, records FAILED in `rendition_status` or `thumbnail_status` and logs `Media work exhausted`. Alert on that message. Correct the source or storage problem and rerun the corresponding backfill to restart failed work. Original uses the certified source itself. Each lower resolution has a separate SHA-256 and size. Never expose any media volume as a public directory.
+
+Complete both poster and WebVTT backfills before the paired web cutover. Check signed WebP and JPEG responses at all three sizes. Enable `PROTECTED_MEDIA=1` and follow the [cutover procedure](docs/mobile/infra-changes.md) before removing temporary aliases. Review forces protection. Expect the default poster on a new upload until the media worker finishes generating all sizes.
+
+Use the signed thumbnail URL unchanged. The image GET or HEAD uses `Accept` independently of the catalog JSON request. WebP is the default. Send `Accept: image/jpeg` on the image request for JPEG, even when the signed path ends in `.webp`. Read the response `Content-Type` and respect `Vary: Accept`. A request that accepts neither format gets 406.
+
+Enable `flags.downloads` separately per platform in MobileAppConfig once the worker inventory and serving paths are verified.
+
+The native scheduler allocates a transfer UUID before issue. Use DELETE by transfer to abort, including before issue completes. A download URL carries only a signed `dt`. Each cellular GET appends one unique `attempt` UUID and its decimal `offset`. Nonzero offsets require the exact open-ended Range and a strong If-Match from the serving layer. A duplicate returns empty 409. A changed validator returns 412. Never retry either automatically over cellular. Use the app-config probe after a portal outage. Reserve at least 4096 bytes per object response and include the separate six-response cushion of 24576 bytes per object in initial client consent. The API reports only actual storage bytes.
+
+Run the proxy integration test with nginx on PATH. It launches a temporary loopback-only server and exercises the Django and X-Accel paths for both video and captions. No external site is needed.
+
 ### Redis and Celery
 
 Run workers for ordinary and media tasks. Admin and multipart uploads return while processing is queued. For the separate production queues and scheduler, see [the mobile cutover guide](docs/mobile/infra-changes.md).
@@ -280,7 +304,7 @@ Create `.env` and `local.py` as described above, with `DB_HOST=db`. They are not
 
 ### Build and Start Docker Containers
 
-This command will rebuild and start all the services using the configuration defined in docker-compose.yml: `db` (PostgreSQL 16), `redis`, `celery`, `celery-beat`, and `django`. The `django` container runs `python manage.py migrate` through `entrypoint.sh` before starting the server.
+This command will rebuild and start all the services using the configuration defined in docker-compose.yml: `db` (PostgreSQL 16), `redis`, `celery`, `media`, `celery-beat`, and `django`. The `django` container runs `python manage.py migrate` through `entrypoint.sh` before starting the server.
 
 ```bash
 export GID=$(id -g)

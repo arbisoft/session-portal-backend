@@ -552,7 +552,8 @@ class TestEventCreateAPI:
         video_asset.refresh_from_db()
         assert video_asset.event_id == response.data['id']
         assert video_asset.thumbnail.name == generated_thumbnail
-        assert len(callbacks) == 1
+        callbacks_by_function = [getattr(callback, "func", None) for callback in callbacks]
+        assert callbacks_by_function.count(EventCreateSerializer.store_thumbnail) == 1
         assert not list((media_storage / 'thumbnail').glob('cover*'))
 
     @pytest.mark.django_db(transaction=True)
