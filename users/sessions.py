@@ -13,6 +13,7 @@ from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 
+from events.services.licenses import revoke_licenses
 from users.errors import MobileError
 from users.identity import advisory_lock, resolve_google
 from users.models import DeviceSession, PushTokenOwnership, UserDevice
@@ -86,6 +87,7 @@ def close_family(family, now, reason, *, replacement=False):
     else:
         family.revoked_at = now
         family.revoke_reason = reason
+        revoke_licenses(now, reason, session=family)
     family.preview_pubkey = family.push_recovery = None
     family.save(update_fields=["expired_at", "revoked_at", "revoke_reason", "preview_pubkey", "push_recovery"])
     if not replacement and family.device.active_session_id == family.id:

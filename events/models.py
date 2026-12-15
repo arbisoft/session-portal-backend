@@ -395,3 +395,68 @@ class EventPresenter(models.Model):
 
     def __str__(self):
         return f"{self.user.first_name} {self.user.last_name}"
+
+
+class MediaRendition(models.Model):
+    video_asset = models.ForeignKey(VideoAsset, on_delete=models.SET_NULL, null=True, related_name="renditions")
+    media_version = models.PositiveIntegerField()
+    kind = models.CharField(max_length=10, choices=[("mp4", "MP4"), ("hls", "HLS")])
+    label = models.CharField(max_length=16)
+    height = models.PositiveIntegerField()
+    bitrate_kbps = models.PositiveIntegerField()
+    file = models.FileField(storage=MediaStorage("renditions"), null=True)
+    size_bytes = models.BigIntegerField(default=0)
+    sha256 = models.CharField(max_length=64, blank=True)
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING"
+        PROCESSING = "PROCESSING"
+        READY = "READY"
+        FAILED = "FAILED"
+        RETIRED = "RETIRED"
+
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.PENDING)
+    created = models.DateTimeField(auto_now_add=True)
+    modified = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["video_asset", "media_version", "kind", "label"], name="uniq_rendition"
+            )
+        ]
+
+
+class DownloadLicense(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4)
+    transfer_id = models.UUIDField()
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    session = models.ForeignKey("users.DeviceSession", on_delete=models.CASCADE)
+    event_id = models.IntegerField()
+    video_asset = models.ForeignKey(VideoAsset, on_delete=models.SET_NULL, null=True)
+    association_id = models.UUIDField()
+    rendition = models.ForeignKey(MediaRendition, on_delete=models.SET_NULL, null=True)
+    media_version = models.PositiveIntegerField()
+    revision = models.PositiveBigIntegerField(default=1)
+    issued_at = models.DateTimeField(auto_now_add=True)
+    offline_valid_until = models.DateTimeField()
+    last_validated_at = models.DateTimeField(null=True)
+    validated_visibility_version = models.PositiveBigIntegerField()
+    revoked_at = models.DateTimeField(null=True)
+    revoke_reason = models.CharField(max_length=24, blank=True)
+    deleted_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["session", "transfer_id"], name="uniq_transfer")]
+        indexes = [
+            models.Index(fields=["video_asset", "revoked_at"]),
+            models.Index(fields=["session", "deleted_at"]),
+        ]
+
+    @transaction.atomic
+    def save(self, *args, **kwargs):
+        if self.session.kind == "reviewer":
+            from events.services.licenses import enforce_review_limit
+
+            enforce_review_limit(self)
+        super().save(*args, **kwargs)

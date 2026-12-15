@@ -186,3 +186,78 @@ def test_config_and_exemptions():
     assert config.data["network_mode"] == "vpn"
     for path in ["logout/", "logout/revoke/"]:
         assert client.post("/api/v1/users/" + path, {}, format="json").status_code == 400
+
+
+def test_unread_count_and_scope(catalog):
+    from users.models import Notification
+
+    client, asset = catalog
+    user = DeviceSession.objects.get().user
+    for index, event in enumerate([asset.event, EventFactory(review_only=True), EventFactory(status="DRAFT")]):
+        Notification.objects.create(
+            user=user, user_seq=index + 1, display_at=timezone.now(), type="new_session", event=event
+        )
+    assert client.get("/api/v1/users/me/").data["unread_notifications"] == 1
+    assert PublicationCandidate.objects.filter(event=asset.event).count() == 1
+    change_asset(asset.pk, playable_on_mobile=False)
+    assert client.get("/api/v1/users/me/").data["unread_notifications"] == 0
+    change_asset(asset.pk, playable_on_mobile=True)
+    assert PublicationCandidate.objects.filter(event=asset.event).count() == 1
+
+
+def test_protected_caption_and_thumbnail(catalog, settings, monkeypatch, tmp_path):
+    from django.core.files.storage import FileSystemStorage
+
+    client, asset = catalog
+    settings.PROTECTED_MEDIA = True
+    monkeypatch.setattr(VideoAsset.captions_file.field, "storage", FileSystemStorage(location=tmp_path))
+    (tmp_path / "cue.vtt").write_text("WEBVTT\n\n")
+    asset = change_asset(asset.pk, captions_file="cue.vtt", thumbnail="poster.jpg")
+    poster = Path(VideoAsset.thumbnail.field.storage.path(f"{asset.pk}/{asset.media_version}/640.webp"))
+    poster.parent.mkdir(parents=True, exist_ok=True)
+    poster.write_bytes(b"poster")
+    caption = client.get(OBJECT + "playback/").data["captions"][0]["url"]
+    event = client.get(OBJECT).data["event"]
+    assert event["thumbnail"].startswith(OBJECT + "thumbnail/640.webp?st=")
+    assert event["thumbnail_url"] == settings.PUBLIC_API_ORIGIN + event["thumbnail"]
+    anonymous = APIClient()
+    assert body(anonymous.get(caption)) == b"WEBVTT\n\n"
+    assert anonymous.get(caption.replace("en.vtt", "fr.vtt")).status_code == 401
+    assert anonymous.get(event["thumbnail"].replace("640.webp", "320.webp")).status_code == 401
+    DeviceSession.objects.update(revoked_at=timezone.now())
+    assert anonymous.get(caption).status_code == 401
+    assert body(anonymous.get(event["thumbnail"])) == b"poster"
+
+
+def test_migration_historical_claims():
+    from importlib import import_module
+
+    from django.apps import apps
+    from django.db import connection
+    from django.db.migrations.state import ProjectState
+
+    migration = import_module("events.migrations.0019_claim_historical_slugs")
+    with connection.schema_editor(atomic=False) as editor:
+        migration_state = ProjectState.from_apps(apps)
+        slug = migration_state.models["events", "event"].fields["slug"].clone()
+        slug._unique = False
+        slug.null = True
+        migration_state.models["events", "event"].fields["slug"] = slug
+        historical = migration_state.apps.get_model("events", "Event")
+        historical._meta.db_table = "historical_mobile_event"
+        claim = migration_state.apps.get_model("events", "EventSlugAlias")
+        claim._meta.db_table = "historical_mobile_claim"
+        historical._meta.local_many_to_many = []
+        editor.create_model(historical)
+        editor.create_model(claim)
+        user = UserFactory()
+        for index, old in enumerate(["results", "results-42", "results-42", None, "existing"], 42):
+            historical.objects.create(
+                pk=index, slug=old, title="Results", creator_id=user.pk, event_time=timezone.now()
+            )
+        migration.populate(migration_state.apps, editor)
+        assert claim.objects.get(pk="results").kind == "reserved"
+        assert claim.objects.get(pk="results-42").kind == "ambiguous"
+        assert claim.objects.get(pk="existing").kind == "canonical"
+        assert historical.objects.get(pk=42).slug not in ("results", "results-42")
+        assert historical.objects.filter(publication_suppressed=True).count() == 5

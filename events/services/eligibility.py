@@ -7,6 +7,7 @@ from django.utils import timezone
 
 from events.models import Event, PublicationCandidate, VideoAsset
 from events.queries import ProtectedFieldMutationError
+from events.services.licenses import revoke_licenses
 from events.slugs import writable
 
 
@@ -38,6 +39,8 @@ def save_event(event, args, kwargs):
     models.Model.save(event, *args, **kwargs)
     if old.status != event.status or old.review_only != event.review_only:
         event.refresh_from_db()
+        if event.status != "PUBLISHED" or old.review_only != event.review_only:
+            revoke_licenses(timezone.now(), "unpublished", event_id=event.pk)
         touch(event)
 
 
@@ -54,9 +57,14 @@ def change_asset(pk, *, expected=None, **changes):
         return None
     moved = "event_id" in changes and changes["event_id"] != asset.event_id
     if moved:
+        revoke_licenses(timezone.now(), "detached", video_asset_id=pk)
         asset.association_id = uuid.uuid4()
         if changes["event_id"] is None:
             asset.playable_on_mobile = False
+    if "video_file" in changes or "captions_file" in changes:
+        revoke_licenses(timezone.now(), "media_changed", video_asset_id=pk)
+    elif changes.get("playable_on_mobile") is False or changes.get("status", "READY") != "READY":
+        revoke_licenses(timezone.now(), "not_supported", video_asset_id=pk)
     if moved or "video_file" in changes or "captions_file" in changes:
         asset.media_version += 1
     if "video_file" in changes and "playable_on_mobile" not in changes:
@@ -77,6 +85,7 @@ def change_asset(pk, *, expected=None, **changes):
 def delete_assets(queryset):
     ids = list(queryset.values_list("event_id", flat=True))
     events = list(Event.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
+    revoke_licenses(timezone.now(), "deleted", video_asset__in=queryset)
     result = models.QuerySet.delete(queryset)
     for event in events:
         touch(event)

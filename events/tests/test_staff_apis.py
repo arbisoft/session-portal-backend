@@ -30,7 +30,8 @@ def fake_ffmpeg(duration):
     module = MagicMock()
     module.Error = ffmpeg.Error
     module.probe.return_value = {'format': {'duration': str(duration), 'format_name': 'mp4'},
-                                 'streams': [{'index': 0, 'codec_type': 'video', 'codec_name': 'h264', 'pix_fmt': 'yuv420p'}]}
+                                 'streams': [{'index': 0, 'codec_type': 'video', 'codec_name': 'h264',
+                                              'pix_fmt': 'yuv420p'}]}
     module.input.return_value.output.side_effect = output
     return module
 

@@ -354,7 +354,8 @@ class TestFinalizationFileCleanup:
             asset.status = VideoAsset.VideoStatus.FAILED
             return asset
 
-        with patch('events.media.ffmpeg', fake_ffmpeg(90)), patch.object(uploads, '_create_asset', fail_after_thumbnail), \
+        with patch('events.media.ffmpeg', fake_ffmpeg(90)), \
+                patch.object(uploads, '_create_asset', fail_after_thumbnail), \
                 django_capture_on_commit_callbacks() as callbacks:
             result = finalize_session(session.id)
 

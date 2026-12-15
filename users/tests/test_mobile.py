@@ -279,3 +279,69 @@ def test_prefix_lock(reviewer):
         .status_code
         == 200
     )
+
+
+def test_review_license_limit_and_revocation(reviewer):
+    from events.models import DownloadLicense
+    from users.errors import MobileError
+
+    data = attempt(email=reviewer.email, password="example")
+    pair = post(REVIEW, data).data
+    family = DeviceSession.objects.get()
+
+    def create():
+        try:
+            row = DownloadLicense.objects.create(
+                session=family,
+                user=reviewer,
+                event_id=1,
+                association_id=uuid.uuid4(),
+                media_version=1,
+                validated_visibility_version=1,
+                transfer_id=uuid.uuid4(),
+                offline_valid_until=timezone.now() + timedelta(days=30),
+            )
+            assert row.offline_valid_until <= family.expires_hard_at
+            return "ok"
+        except MobileError as error:
+            return error.get_codes()
+
+    for _ in range(19):
+        assert create() == "ok"
+    assert sorted(race(create, create)) == ["ok", "reviewer_cap_reached"]
+    assert post("logout/", dict(refresh=pair["refresh"])).status_code == 204
+    assert DownloadLicense.objects.filter(revision=2, revoke_reason="logout").count() == 20
+
+
+def test_refresh_denials(session):
+    data, pair, did = session
+    DeviceSession.objects.update(refresh_expires_at=timezone.now(), expires_hard_at=timezone.now())
+    response = post(REFRESH, credentials(data, pair), did)
+    assert response.data["code"] == "session_expired_hard"
+    assert DeviceSession.objects.get().revoked_at
+
+
+def test_stale_device_cleanup(session):
+    from users.tasks import expire_stale_sessions
+
+    data, pair, did = session
+    DeviceSession.objects.update(refresh_expires_at=timezone.now())
+    UserDevice.objects.update(push_token="held")
+    assert access(pair, did).data["code"] == "token_invalid"
+    expire_stale_sessions()
+    assert post(REFRESH, credentials(data, pair), did).data["code"] == "token_invalid"
+    assert DeviceSession.objects.get().expired_at and not DeviceSession.objects.get().revoked_at
+    assert PushTokenOwnership.objects.get().assignment_seq == 1
+
+
+def test_reattest_proof_race():
+    def prepare():
+        data = attempt()
+        pair = post(LOGIN, data).data
+        return lambda: post(
+            "reattest/", dict(credentials(data, pair), id_token="one:same"), data["device"]["device_id"]
+        )
+
+    results = race(prepare(), prepare())
+    assert sorted(r.status_code for r in results) == [204, 409]
+    assert ReattestProofUse.objects.count() == 1
