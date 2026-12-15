@@ -244,13 +244,18 @@ def reviewer(settings):
 
 
 def test_reviewer_cap_and_expiry(reviewer):
-    def sign_in():
-        return post(REVIEW, attempt(email=reviewer.email, password="example"))
+    def sign_in(address="127.0.0.1"):
+        return APIClient().post(
+            BASE + REVIEW,
+            attempt(email=reviewer.email, password="example"),
+            format="json",
+            REMOTE_ADDR=address,
+        )
 
     assert post(LOGIN, attempt()).status_code == 404
     for _ in range(4):
         assert sign_in().status_code == 200
-    first, second = race(sign_in, sign_in)
+    first, second = race(sign_in, lambda: sign_in("172.20.0.1"))
     assert first.status_code == second.status_code == 200
     assert DeviceSession.objects.filter(revoked_at=None).count() == 5
     assert DeviceSession.objects.earliest("created").revoke_reason == "reviewer_cap"
@@ -345,3 +350,56 @@ def test_reattest_proof_race():
     results = race(prepare(), prepare())
     assert sorted(r.status_code for r in results) == [204, 409]
     assert ReattestProofUse.objects.count() == 1
+
+
+def test_reject_wrong_issuer_and_mixed_credentials(session):
+    data, pair, did = session
+    token = MobileRefreshToken(pair["refresh"])
+    token["iss"] = "https://foreign.example"
+    assert post(REFRESH, dict(credentials(data, pair), refresh=str(token)), did).data["code"] == "token_invalid"
+    assert access(dict(access=str(token.access_token)), did).data["code"] == "token_invalid"
+    mixed = MobileRefreshToken(pair["refresh"]).access_token
+    mixed["user_id"] = mixed["uid"]
+    assert access(dict(access=str(mixed)), did).data["code"] == "token_invalid"
+    assert post(REFRESH, credentials(data, pair), did).status_code == 200
+
+
+def test_deactivation_releases_registration_and_revokes_families(session):
+    _, pair, did = session
+    post(LOGIN, attempt())
+    UserDevice.objects.filter(pk=did).update(push_token="token")
+    user = User.objects.get()
+    user.is_active = False
+    user.save()
+    assert DeviceSession.objects.filter(revoke_reason="account_inactive").count() == 2
+    assert not UserDevice.objects.exclude(active_session=None).exists()
+    assert PushTokenOwnership.objects.get().assignment_seq == 1
+    user.is_active = True
+    user.save()
+    assert access(pair, did).data["code"] == "token_revoked"
+
+
+def test_login_requires_replay_configuration(settings):
+    settings.MOBILE_REPLAY_KEY = None
+    response = post(LOGIN, attempt())
+    assert response.status_code == 503 and response["Retry-After"] == "60"
+    assert not UserDevice.objects.exists()
+
+
+def test_review_rejects_registration_material(reviewer):
+    data = attempt(email=reviewer.email, password="example")
+    data["device"]["push_token"] = "device"
+    assert post(REVIEW, data).status_code == 400
+    assert not UserDevice.objects.exists()
+
+
+def test_reattest_rejects_stale_credential_before_missing_proof(session):
+    """Only a valid refresh reaches Google proof validation."""
+    data, pair, did = session
+    original = credentials(data, pair)
+    assert post("reattest/", {"refresh": pair["refresh"]}, did).data["code"] == "installation_mismatch"
+    assert post("reattest/", original, did).data["code"] == "google_token_invalid"
+    assert post(REFRESH, original, did).status_code == 200
+    DeviceSession.objects.update(previous_grace_until=timezone.now())
+    assert post("reattest/", original, did).data["code"] == "token_reused"
+    assert DeviceSession.objects.get().revoke_reason == "reuse"

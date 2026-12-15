@@ -78,6 +78,14 @@ class GoogleLoginSerializer(LoginSerializer):
 
 
 class ReviewLoginSerializer(LoginSerializer):
+    def to_internal_value(self, data):
+        values = super().to_internal_value(data)
+        for container in (data, data["device"]):
+            for field in ("push_token", "push_provider", "push_recovery", "preview_pubkey", "preview_kid"):
+                if container.get(field) is not None:
+                    raise serializers.ValidationError({field: "Remote notifications are unavailable in review."})
+        return values
+
     email = serializers.EmailField()
     password = serializers.CharField(write_only=True, trim_whitespace=False, max_length=1024)
 

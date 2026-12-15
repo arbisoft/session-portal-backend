@@ -30,7 +30,8 @@ def as_time(stamp):
 def mint_pair(family, now):
     """Mobile refresh tokens are tracked by JTI, never persisted as plaintext OutstandingTokens."""
     refresh = MobileRefreshToken()
-    refresh.payload.update(cli="mobile", uid=family.user_id, fam=str(family.id), did=str(family.device_id))
+    refresh.payload.update(iss=settings.MOBILE_JWT_ISSUER, cli="mobile", uid=family.user_id,
+                           fam=str(family.id), did=str(family.device_id))
     access = refresh.access_token
     for token in (refresh, access):
         deadline = now + token.lifetime
@@ -56,7 +57,7 @@ def read_refresh(raw):
             raw,
             backend.get_verifying_key(raw),
             algorithms=[backend.algorithm],
-            issuer=backend.issuer,
+            issuer=settings.MOBILE_JWT_ISSUER,
             audience=backend.audience,
             options={"verify_exp": False, "require": ["exp", "jti", "uid", "did", "fam", "iat"]},
         )
@@ -64,6 +65,8 @@ def read_refresh(raw):
             payload.get("token_type") != "refresh"
             or payload.get("cli") != "mobile"
             or not isinstance(payload["exp"], int)
+            or type(payload["uid"]) is not int
+            or not isinstance(payload["jti"], str)
         ):
             raise ValueError
         UUID(payload["did"])
@@ -104,7 +107,12 @@ class WebJWTAuthentication(JWTAuthentication):
         return super().authenticate(request)
 
     def get_user(self, validated_token):
-        if "cli" in validated_token or settings.REVIEW_ENVIRONMENT:
+        if (
+            "cli" in validated_token
+            or settings.REVIEW_ENVIRONMENT
+            or any(name in validated_token for name in ("uid", "fam", "did"))
+            or validated_token.get("iss", settings.MOBILE_JWT_ISSUER) != settings.MOBILE_JWT_ISSUER
+        ):
             raise MobileError("token_invalid")
         return super().get_user(validated_token)
 
@@ -122,7 +130,13 @@ class MobileJWTAuthentication(WebJWTAuthentication):
         token = self.get_validated_token(raw)
         if "cli" not in token and not settings.REVIEW_ENVIRONMENT:
             return self.get_user(token), token
-        if token.get("cli") != "mobile" or token.get("did") != request.headers.get("X-Device-Id"):
+        if (
+            token.get("cli") != "mobile"
+            or token.get("iss") != settings.MOBILE_JWT_ISSUER
+            or type(token.get("uid")) is not int
+            or "user_id" in token
+            or token.get("did") != request.headers.get("X-Device-Id")
+        ):
             raise MobileError("token_invalid")
         try:
             family = DeviceSession.objects.select_related("device", "user", "user__profile").get(

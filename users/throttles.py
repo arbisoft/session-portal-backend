@@ -20,7 +20,7 @@ class LoginThrottle(SimpleRateThrottle):
 
     def get_cache_key(self, request, view):
         address = client_ip(request)
-        if any(address in ip_network(network) for network in settings.VPN_CIDRS):
+        if self.scope == "auth_login" and any(address in ip_network(network) for network in settings.VPN_CIDRS):
             return None
         return self.cache_format % dict(scope=self.scope, ident=address)
 

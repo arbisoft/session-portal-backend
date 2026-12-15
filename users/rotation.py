@@ -10,6 +10,7 @@ from users.identity import verify_google_proof
 from users.models import DeviceSession, GoogleIdentity, PushTokenTombstone, ReattestProofUse, UserDevice
 from users.sessions import close_family, digest, fingerprint, load_snapshot, lock_ownership, save_snapshot, secret_hash
 from users.tokens import as_time, family_error, mint_pair
+from users.v1.serializers import ReattestSerializer
 
 
 def locked_family(payload, secret=None):
@@ -27,6 +28,11 @@ def locked_family(payload, secret=None):
 
 
 def attest(family, data, now):
+    serializer = ReattestSerializer(data=data)
+    if not serializer.is_valid() and "id_token" in serializer.errors:
+        raise MobileError("google_token_invalid", 400)
+    serializer.is_valid(raise_exception=True)
+    data = serializer.validated_data
     raw = data["id_token"]
     proof = verify_google_proof(raw, now)
     if not GoogleIdentity.objects.filter(user_id=family.user_id, iss=proof["iss"], sub=proof["sub"]).exists():

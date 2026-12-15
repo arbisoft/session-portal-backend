@@ -65,6 +65,8 @@ class ProofView(GenericAPIView):
 
     def validated(self, request):
         serializer = self.get_serializer(data=request.data)
+        if not serializer.is_valid() and "id_token" in serializer.errors:
+            raise MobileError("google_token_invalid", 400)
         serializer.is_valid(raise_exception=True)
         return serializer.validated_data
 
@@ -110,9 +112,9 @@ class Refresh(ProofView):
     throttle_classes = [RefreshThrottle]
 
     def process(self, request, reattest=False):
-        result = use_refresh(
-            request.refresh, self.validated(request), request.headers.get("X-Device-Id"), reattest=reattest
-        )
+        # A stale refresh must revoke its family even if the accompanying proof is malformed.
+        data = request.data if reattest else self.validated(request)
+        result = use_refresh(request.refresh, data, request.headers.get("X-Device-Id"), reattest=reattest)
         if isinstance(result, MobileError):
             raise result
         return Response(result, status=204 if reattest else 200)

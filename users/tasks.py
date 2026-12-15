@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from celery import shared_task
 
 from django.core.cache import cache
@@ -5,8 +7,10 @@ from django.core.management import call_command
 from django.db import transaction
 from django.utils import timezone
 
-from users.models import DeviceSession, ReattestProofUse, UserDevice
+from events.models import ViewReceipt
+from users.models import DeviceRegistrationReceipt, DeviceSession, ReattestProofUse, UserDevice
 from users.sessions import close_family
+from users.tokens import family_error
 
 
 @shared_task
@@ -23,10 +27,16 @@ def expire_stale_sessions():
             family = stale.select_for_update().filter(pk=pk).first()
             if family:
                 family.device = device
-                close_family(family, timezone.now(), "expired")
+                now = timezone.now()
+                denial = family_error(family, now)
+                reason = denial if denial in ("session_expired_hard", "account_inactive") else "expired"
+                close_family(family, now, reason)
 
 
 @shared_task
 def prune_credentials():
     call_command("flushexpiredtokens")
-    ReattestProofUse.objects.filter(retain_until__lt=timezone.now()).delete()
+    now = timezone.now()
+    ReattestProofUse.objects.filter(retain_until__lt=now).delete()
+    for model in (DeviceRegistrationReceipt, ViewReceipt):
+        model.objects.filter(created_at__lt=now - timedelta(days=31)).delete()

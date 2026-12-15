@@ -40,8 +40,15 @@ def secret_hash(value):
     return hashlib.sha256(raw).hexdigest()
 
 
+def replay_cipher():
+    try:
+        return Fernet(settings.MOBILE_REPLAY_KEY)
+    except (ValueError, TypeError) as exc:
+        raise MobileError("maintenance", 503, retry_after=60) from exc
+
+
 def save_snapshot(key, data, ttl):
-    encrypted = Fernet(settings.MOBILE_REPLAY_KEY).encrypt(json.dumps([key, data]).encode())
+    encrypted = replay_cipher().encrypt(json.dumps([key, data]).encode())
     cache.set(key, encrypted, ttl)
 
 
@@ -50,7 +57,7 @@ def load_snapshot(key, ttl):
     if not blob:
         return None
     try:
-        label, data = json.loads(Fernet(settings.MOBILE_REPLAY_KEY).decrypt(blob, ttl=ttl))
+        label, data = json.loads(replay_cipher().decrypt(blob, ttl=ttl))
         return data if key == label else None
     except InvalidToken:
         return None
@@ -80,7 +87,7 @@ def reset_registration(device, now, *, replacement=False):
 
 
 def close_family(family, now, reason, *, replacement=False):
-    if family.revoked_at or family.expired_at:
+    if family.revoked_at or (family.expired_at and reason in ("expired", "replaced")):
         return
     if reason == "expired":
         family.expired_at = now
@@ -138,6 +145,7 @@ def replay_login(device, rows, key, request_hash, now):
 def login(data, *, claims=None, reviewer=None):
     metadata = data["device"]
     secret = secret_hash(data.get("installation_secret"))
+    replay_cipher()  # Validate configuration before committing a new family.
     device, rows = lock_for_login(metadata, secret, reviewer)
     now = timezone.now()
     seq, attempt = data["login_seq"], data["login_attempt_id"]
@@ -197,3 +205,21 @@ def login(data, *, claims=None, reviewer=None):
     transaction.on_commit(lambda: save_snapshot(key, {"response": response, "hash": request_hash}, 120))
     logger.info("Session opened device=%s family=%s user=%s", device.pk, family.pk, user.pk)
     return response
+
+
+def handle_deactivation(sender, instance, raw, **kwargs):
+    """Release the auth row before taking installation locks in the normal login order."""
+    if not raw and not instance.is_active:
+        transaction.on_commit(lambda: revoke_user_sessions(instance.pk))
+
+
+@transaction.atomic
+def revoke_user_sessions(user_id):
+    sessions = DeviceSession.objects.filter(user_id=user_id, revoked_at=None)
+    devices = UserDevice.objects.select_for_update().filter(pk__in=sessions.values("device_id")).order_by("pk")
+    locked = {device.pk: device for device in devices}
+    now = timezone.now()
+    for family in sessions.select_for_update().filter(device_id__in=locked).order_by("pk"):
+        family.device = locked[family.device_id]
+        close_family(family, now, "account_inactive")
+    revoke_licenses(now, "account_inactive", user_id=user_id)

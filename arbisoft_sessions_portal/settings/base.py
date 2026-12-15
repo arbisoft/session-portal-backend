@@ -311,6 +311,9 @@ if REVIEW_ENVIRONMENT:
 
 PUBLIC_API_ORIGIN = os.getenv('PUBLIC_API_ORIGIN', 'https://review-sessions.arbisoft.dev' if REVIEW_ENVIRONMENT
                               else 'https://sessions.arbisoft.com').rstrip('/')
+MOBILE_JWT_ISSUER = PUBLIC_API_ORIGIN
+# Grant objects implement receiver CORS without cookies, including real preflight requests.
+CORS_URLS_REGEX = r"^/(?!api/v1/events/videoasset/[^/]+/(?:stream|captions|thumbnail)/).*"
 GOOGLE_OAUTH_CLIENT_IDS = csv_setting('GOOGLE_OAUTH_CLIENT_IDS')
 ALLOWED_GOOGLE_HD = csv_setting('ALLOWED_GOOGLE_HD', 'arbisoft.com,edly.io')
 VPN_CIDRS = csv_setting('VPN_CIDRS')
