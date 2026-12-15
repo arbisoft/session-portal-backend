@@ -253,6 +253,11 @@ class DirectoryRun(models.Model):
     snapshot = models.JSONField(default=dict)
     population = models.PositiveIntegerField(default=0)
     disabled = models.PositiveIntegerField(default=0)
+    unconfirmed_count = models.PositiveIntegerField(default=0)
+    unconfirmed_user_ids = models.JSONField(default=list)
+
+    def __str__(self):
+        return f"Directory run {self.pk} ({self.status})"
 
     class Meta:
         indexes = [models.Index(fields=["customer", "status", "-started_at"])]

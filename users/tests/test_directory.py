@@ -218,14 +218,18 @@ def test_provider(settings):
 
 
 def test_freshness_endpoint(client):
-    """A missing or over-age snapshot makes the staff health probe unhealthy."""
+    """A missing or over-age snapshot alerts independently of API liveness."""
     route = "/api/v1/health/"
-    assert client.get(route).status_code == 503
+    response = client.get(route)
+    assert response.status_code == 200 and response.json()["directory_stale"]
+    assert response.json()["directory_age_seconds"] is None
     synchronize(FakeDirectory([page(member("one"))]))
     healthy = client.get(route)
     assert healthy.status_code == 200 and healthy.json()["directory_age_seconds"] < 60
     DirectoryRun.objects.update(started_at=timezone.now() - timedelta(hours=25))
-    assert client.get(route).status_code == 503
+    stale = client.get(route)
+    assert stale.status_code == 200 and stale.json()["healthy"] and stale.json()["directory_stale"]
+    assert not healthy.json()["directory_stale"]
 
 
 def test_superseded_snapshot(account):
@@ -241,3 +245,34 @@ def test_superseded_snapshot(account):
         synchronize(SlowDirectory([page(member("one", suspended=True))]))
     account.refresh_from_db()
     assert account.is_active and DirectoryRun.objects.get(status="complete").snapshot == {"one": "active"}
+
+
+@pytest.mark.parametrize("deleted", [page(), {"kind": "admin#directory#users"}])
+def test_resolve_historical_deletion(account, deleted, django_capture_on_commit_callbacks):
+    """Operator confirmation removes a long-deleted account from the next active link set."""
+    other = UserFactory()
+    GoogleIdentity.objects.create(user=other, sub="two", iss=GoogleIdentity.objects.get().iss)
+    live = page(member("two", suspended=True))
+    with pytest.raises(Uncertain, match="unconfirmed_deletion"):
+        synchronize(FakeDirectory([live], [deleted]))
+    run = DirectoryRun.objects.get()
+    assert run.unconfirmed_count == 1 and run.unconfirmed_user_ids == [account.pk]
+    assert run.snapshot == {} and age_seconds() is None
+    other.refresh_from_db()
+    assert other.is_active
+    with django_capture_on_commit_callbacks(execute=True):
+        account.is_active = False
+        account.save(update_fields=["is_active"])
+    assert not DeviceSession.objects.filter(user=account, revoked_at=None).exists()
+    assert synchronize(FakeDirectory([live])) == 1
+    other.refresh_from_db()
+    assert not other.is_active and age_seconds() < 60
+
+
+@pytest.mark.parametrize("minimum", [0, -1])
+def test_explicit_minimum(settings, minimum):
+    settings.DIRECTORY_MIN_POPULATION = minimum
+    client = FakeDirectory([])
+    with pytest.raises(Uncertain, match="configuration"):
+        synchronize(client)
+    assert not client.calls and DirectoryRun.objects.get().status == "quarantined"

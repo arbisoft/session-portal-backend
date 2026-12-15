@@ -25,6 +25,14 @@ class Uncertain(Exception):
     """An incomplete or contradictory run must not affect credentials."""
 
 
+class UnconfirmedDeletion(Uncertain):
+    """Carry only portal IDs out of the rolled-back snapshot transaction."""
+
+    def __init__(self, user_ids: list[int]):
+        super().__init__("unconfirmed_deletion")
+        self.user_ids = sorted(user_ids)
+
+
 class DirectoryClient(Protocol):  # pylint: disable=too-few-public-methods
     """One page from the customer-wide live or deleted collection."""
 
@@ -84,7 +92,9 @@ def collect(client: DirectoryClient, customer, *, deleted=False):
         page = client.page(customer=customer, deleted=deleted, token=token)
         if not isinstance(page, dict) or page.get("kind") != "admin#directory#users" or "error" in page:
             raise Uncertain("invalid_page")
-        rows = page.get("users")
+        rows = page.get("users", [])
+        if deleted and token is None and rows == [] and "nextPageToken" not in page:
+            return {}
         if not isinstance(rows, list) or not rows:
             raise Uncertain("empty_page")
         for row in rows:
@@ -163,10 +173,13 @@ def apply_snapshot(run, snapshot, deleted, links):
         raise Uncertain("stale_run")
     if dict(linked_users().values_list("sub", "user_id")) != links:
         raise Uncertain("identity_changed")
-    affected = targets(snapshot, links, previous)
     missing = links.keys() - snapshot.keys()
-    if not missing <= deleted.keys() or snapshot.keys() & deleted.keys():
-        raise Uncertain("unconfirmed_deletion")
+    unconfirmed = missing - deleted.keys()
+    if unconfirmed:
+        raise UnconfirmedDeletion([links[subject] for subject in unconfirmed])
+    if snapshot.keys() & deleted.keys():
+        raise Uncertain("contradictory_status")
+    affected = targets(snapshot, links, previous)
     if affected:
         lock_accounts(affected)
     if previous:
@@ -186,7 +199,7 @@ def synchronize(client: DirectoryClient | None = None):
         return None
     run = DirectoryRun.objects.create(customer=settings.DIRECTORY_CUSTOMER)
     try:
-        if not run.customer or run.customer == "my_customer":
+        if not run.customer or run.customer == "my_customer" or settings.DIRECTORY_MIN_POPULATION < 1:
             raise Uncertain("configuration")
         client = client or GoogleDirectory()
         links = dict(linked_users().values_list("sub", "user_id"))
@@ -195,8 +208,10 @@ def synchronize(client: DirectoryClient | None = None):
         return apply_snapshot(run, snapshot, deleted, links)
     except Exception as exc:  # pylint: disable=broad-exception-caught
         reason = str(exc) if isinstance(exc, Uncertain) else type(exc).__name__
+        unresolved = exc.user_ids if isinstance(exc, UnconfirmedDeletion) else []
         DirectoryRun.objects.filter(pk=run.pk, status="running").update(
-            status="quarantined", reason=reason, finished_at=timezone.now()
+            status="quarantined", reason=reason, finished_at=timezone.now(),
+            unconfirmed_count=len(unresolved), unconfirmed_user_ids=unresolved,
         )
         logger.error("Directory run quarantined run=%s reason=%s", run.pk, reason)
         raise Uncertain(reason) from None

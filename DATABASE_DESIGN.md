@@ -81,6 +81,8 @@ erDiagram
         json snapshot
         int population
         int disabled
+        int unconfirmed_count
+        json unconfirmed_user_ids
     }
 
     auth_User {

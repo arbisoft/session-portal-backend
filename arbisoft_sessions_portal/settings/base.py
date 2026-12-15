@@ -349,7 +349,7 @@ DIRECTORY_ENABLED = not REVIEW_ENVIRONMENT and os.getenv("DIRECTORY_ENABLED") ==
 DIRECTORY_ADMIN = os.getenv("DIRECTORY_ADMIN")
 DIRECTORY_CUSTOMER = os.getenv("DIRECTORY_CUSTOMER", "")
 DIRECTORY_CREDENTIALS_FILE = os.getenv("DIRECTORY_CREDENTIALS_FILE")
-DIRECTORY_MIN_POPULATION = int(os.getenv("DIRECTORY_MIN_POPULATION", "1"))
+DIRECTORY_MIN_POPULATION = int(os.getenv("DIRECTORY_MIN_POPULATION") or "0")
 DIRECTORY_MAX_DISABLE = int(os.getenv("DIRECTORY_MAX_DISABLE", "5"))
 CELERY_BEAT_SCHEDULE.update({
     "directory-nightly": {"task": "users.tasks.sync_directory", "schedule": crontab(hour=2, minute=0)},

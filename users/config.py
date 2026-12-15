@@ -79,10 +79,10 @@ def health(request):
         if settings.DIRECTORY_ENABLED:
             age = age_seconds()
             result["directory_age_seconds"] = age
-            result["healthy"] = age is not None and age <= 86400
+            result["directory_stale"] = age is None or age > 86400
     except Exception:  # pylint: disable=broad-exception-caught
         return JsonResponse({"healthy": False}, status=503)
-    return JsonResponse(result, status=200 if result["healthy"] else 503)
+    return JsonResponse(result)
 
 
 def version_tuple(version):
