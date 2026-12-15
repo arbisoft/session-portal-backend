@@ -8,10 +8,11 @@ import tempfile
 from pathlib import Path
 
 import ffmpeg
+from celery import shared_task
 
 from django.conf import settings
 from django.core.files import File
-from django.db import DatabaseError, transaction
+from django.db import DatabaseError, connection, transaction
 
 from events.models import MediaAudit, VideoAsset
 from events.services.eligibility import change_asset
@@ -184,6 +185,35 @@ def discard_unpublished(asset: VideoAsset, source: Path, output: Path, original_
         discard(asset, output)
 
 
+def reconcile_conversion(pk: int, original: str, output: str, poster: str | None) -> None:
+    """Check file ownership after an uncertain commit, even if another attempt has since finished."""
+    attempt = VideoAsset(pk=pk, video_file=output, thumbnail=poster)
+    if output != original:
+        if not VideoAsset.objects.filter(video_file=output).exists():
+            discard(attempt, Path(attempt.video_file.path))
+        elif not VideoAsset.objects.filter(video_file=original).exists():
+            source = Path(attempt.video_file.storage.path(original))
+            transaction.on_commit(lambda: discard(attempt, source))
+    if poster and not VideoAsset.objects.filter(thumbnail=poster).exists():
+        discard(attempt, Path(attempt.thumbnail.path))
+
+
+retry_cleanup = shared_task(autoretry_for=(DatabaseError,), retry_backoff=30, retry_backoff_max=300, max_retries=12)(
+    reconcile_conversion
+)
+
+
+def recover_conversion(asset: VideoAsset, output: str, original_poster: str | None) -> None:
+    """Reconnect before checking publication. Retain the attempt's names if the outage continues."""
+    if not connection.in_atomic_block:
+        connection.close()
+    args = (asset.pk, asset.video_file.name, output, None if original_poster else asset.thumbnail.name)
+    try:
+        reconcile_conversion(*args)
+    except DatabaseError:
+        retry_cleanup.apply_async(args=args, countdown=30)
+
+
 def ready_fields(asset, path, details, duration, *, backfill=False):
     """Prepare metadata outside the settlement transaction."""
     if not certified(details, duration):
@@ -231,14 +261,14 @@ def ingest_source(asset, path, *, backfill=False):
         updated = change_asset(asset.pk, expected=expected, **changes)
         if not updated:
             raise TranscodeError("Asset changed during conversion")
-    except (TranscodeError, DatabaseError, OSError) as error:
-        # A lost commit response can mean the new files are already published.
-        if isinstance(error, DatabaseError) and not VideoAsset.objects.filter(pk=asset.pk, **expected).exists():
-            raise
+        if output != source and not VideoAsset.objects.filter(video_file=original).exists():
+            transaction.on_commit(lambda: discard(asset, source))
+    except DatabaseError:
+        recover_conversion(asset, name, original_poster)
+        raise
+    except (TranscodeError, OSError) as error:
         discard_unpublished(asset, source, output, original_poster)
         if isinstance(error, TranscodeError) and not backfill:
             change_asset(asset.pk, expected=expected, status="FAILED")
         raise
-    if output != source and not VideoAsset.objects.filter(video_file=original).exists():
-        transaction.on_commit(lambda: discard(asset, source))
     return updated

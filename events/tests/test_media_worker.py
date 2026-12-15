@@ -12,7 +12,7 @@ from django.db import OperationalError, connection, connections, transaction
 from django.utils import timezone
 
 from events.factories import VideoAssetFactory
-from events.media import audit
+from events.media import audit, reconcile_conversion, retry_cleanup
 from events.models import Event, VideoAsset
 from events.services.eligibility import change_asset
 from events.tasks import fail_stale_uploads, normalise_upload
@@ -151,27 +151,40 @@ def test_queue_wait_does_not_age_conversion(settings):
     assert asset.conversion_started_at is None and fail_stale_uploads() == 0
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.usefixtures("mock_mp4_layout")
 @pytest.mark.parametrize("committed", [True, False])
-def test_retry_recovers_after_settlement_error(media_storage, committed):
-    """A lost database response may occur before or after commit. Keep only the published poster."""
-    asset = VideoAssetFactory(video_file=SimpleUploadedFile("source.mp4", b"video"))
+@pytest.mark.parametrize("outage", [True, False])
+def test_retry_recovers_after_settlement_error(media_storage, committed, outage):
+    """Drop the underlying connection before or after commit, optionally losing the cleanup query too."""
+    asset = VideoAssetFactory(video_file=SimpleUploadedFile("source.avi", b"video"))
     assert normalise_upload.acks_late and normalise_upload.reject_on_worker_lost
 
     def settle(pk, **kwargs):
         if publish.call_count == 1:
             if committed:
                 change_asset(pk, **kwargs)
+            connection.connection.close()
             raise OperationalError("database restarted")
         return change_asset(pk, **kwargs)
 
+    failure = OperationalError("database still unavailable") if outage else None
     with (
         patch("events.media.ffmpeg", fake_ffmpeg(60)),
+        patch("events.media.make_web_playable", side_effect=lambda src, dest: dest.write_bytes(src.read_bytes())),
         patch("events.media.change_asset", side_effect=settle) as publish,
+        patch("events.media.reconcile_conversion", wraps=reconcile_conversion, side_effect=failure),
+        patch.object(retry_cleanup, "apply_async") as cleanup,
     ):
         result = normalise_upload.apply(args=[asset.pk])
+    if outage:
+        cleanup.assert_called_once()
+        assert retry_cleanup.apply(args=cleanup.call_args.kwargs["args"]).successful()
+    else:
+        cleanup.assert_not_called()
     asset.refresh_from_db()
+    assert list((media_storage / "video_file").iterdir()) == [Path(asset.video_file.path)]
+    assert asset.video_file.name.endswith(".mp4")
     assert result.successful() and publish.call_count == (1 if committed else 2)
     assert asset.status == "READY" and asset.playable_on_mobile
     assert list((media_storage / "thumbnail").iterdir()) == [Path(asset.thumbnail.path)]
