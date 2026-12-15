@@ -7,6 +7,8 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
+from django.core.cache import cache
+
 from events.models import VideoAsset
 
 WIDTHS = (320, 640, 1280)
@@ -37,3 +39,4 @@ def generate(asset: VideoAsset) -> None:
                 resized.save(Path(work) / f"{width}.{extension}", encoding, quality=85)
         for path in sorted(Path(work).iterdir(), key=lambda item: item.name == "640.webp"):
             os.replace(path, directory / path.name)
+    cache.set(f"thumb-ready:{variant_name(asset, 640, 'webp')}", True, 86400)

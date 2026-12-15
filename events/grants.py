@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from django.conf import settings
+from django.core.cache import cache
 from django.utils import timezone
 
 from events.thumbnails import WIDTHS, variant_name
@@ -141,7 +142,11 @@ def thumbnail_paths(request, asset):
     if not asset or not asset.thumbnail:
         return {}
     if settings.PROTECTED_MEDIA or settings.REVIEW_ENVIRONMENT:
-        if not asset.thumbnail.storage.exists(variant_name(asset, 640, "webp")):
-            return {}
+        primary = variant_name(asset, 640, "webp")
+        key = f"thumb-ready:{primary}"
+        if not cache.get(key):
+            if not asset.thumbnail.storage.exists(primary):
+                return {}
+            cache.set(key, True, 86400)
         return {f"w{width}": issue(request, asset, "thumb", f"thumbnail/{width}.webp")[0] for width in WIDTHS}
     return {"w640": asset.thumbnail.url}
