@@ -341,7 +341,7 @@ def test_quiet_dst():
 
 
 def test_quarantine_until_new_destination(registered, isolated):
-    """A topic or environment error must not destroy a device's push token."""
+    """A bad device token or environment error must not destroy a device's push token."""
     claim = delivery.claim_due()
     message = delivery.prepare(claim)
     delivery.settle(claim, message, ("failed", "apns_quarantined"))
@@ -536,3 +536,39 @@ def test_unexpected_claim_failure(registered, isolated, monkeypatch, step):
     assert first.claim is None and first.lease_until is None
     assert PushDelivery.objects.exclude(pk=first.pk).get().state == "accepted"
     assert registered.device.push_token == "shared"
+
+
+@pytest.mark.parametrize("reason", sorted(providers.APNS_CONFIG_REASONS))
+def test_apns_configuration_errors(reason):
+    """A deployment error never invalidates an individual installation."""
+    response = httpx.Response(400, json={"reason": reason})
+    assert providers.apns_outcome(response) == ("failed", "apns_configuration")
+    assert providers.apns_outcome(httpx.Response(403)) == ("failed", "apns_configuration")
+
+
+def test_topic_recovery_without_registration(mobile, settings, monkeypatch):
+    """A repaired deployment can reach both destinations on the next beat."""
+    phones = [mobile(), mobile()]
+    for index, phone in enumerate(phones):
+        assert phone.put(phone.intent(f"device-{index}")).status_code == 200
+    publish()
+    fan_out()
+    settings.APNS_TOPIC = "wrong"
+    provider = providers.DirectProvider()
+    monkeypatch.setattr(provider, "authorize", lambda: "test")
+
+    def receive(request):
+        if request.headers["apns-topic"] == "wrong":
+            return httpx.Response(400, json={"reason": "DeviceTokenNotForTopic"})
+        return httpx.Response(200)
+
+    provider.client.close()
+    with httpx.Client(transport=httpx.MockTransport(receive)) as client:
+        provider.client = client
+        delivery.send_due(provider)
+        assert PushDelivery.objects.filter(state="failed", last_error="apns_configuration").exists()
+        assert all(phone.device.push_token and not phone.device.push_quarantined for phone in phones)
+        settings.APNS_TOPIC = "correct"
+        PushDelivery.objects.update(next_attempt_at=timezone.now())
+        delivery.send_due(provider)
+    assert PushDelivery.objects.filter(state="accepted").count() == 2

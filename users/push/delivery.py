@@ -40,6 +40,7 @@ def claim_due():
     """Claim one item at a time to keep provider time outside every transaction."""
     now = timezone.now()
     due = Q(state=State.PENDING, deliver_after__lte=now, next_attempt_at__lte=now)
+    due |= Q(state=State.FAILED, last_error__in=providers.CONFIGURATION, next_attempt_at__lte=now, attempts__lt=LIMIT)
     abandoned = Q(state=State.SENDING, lease_until__lte=now)
     with transaction.atomic():
         row = (
@@ -177,6 +178,8 @@ def settle(claim, message, result):
     if outcome == providers.RETRY:
         retry(row, now, error)
         return
+    if error in providers.CONFIGURATION:
+        row.next_attempt_at = now + timedelta(minutes=1)
     if error == "apns_quarantined":
         device.push_quarantined = True
         device.save(update_fields=["push_quarantined"])
@@ -224,3 +227,6 @@ def send_due(provider=None, limit=100):
                 if message:
                     result = (provider or providers.transport()).send(message)
                     settle(claim, message, result)
+                    if result[1] in providers.CONFIGURATION:
+                        logger.error("Stopping push delivery after deployment failure category=%s", result[1])
+                        return

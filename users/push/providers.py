@@ -12,6 +12,7 @@ import firebase_admin
 import httpx
 import jwt
 from firebase_admin import credentials, exceptions, messaging
+from google.auth.exceptions import GoogleAuthError
 
 from django.conf import settings
 
@@ -20,6 +21,14 @@ from users.push.preview import routing_bytes, seal
 FALLBACK = {"title": "New session available", "body": "Open Sessions to see what's new"}
 ROUTE = ("v", "origin_id", "session_id", "notification_id", "event_id", "type")
 ACCEPTED, INVALID, FAILED, RETRY = "accepted", "invalid_token", "failed", "retry"
+
+
+CONFIGURATION = {"apns_configuration", "fcm_configuration"}
+APNS_CONFIG_REASONS = {
+    "BadTopic", "TopicDisallowed", "DeviceTokenNotForTopic", "MissingTopic", "BadCertificate",
+    "BadCertificateEnvironment", "InvalidProviderToken", "ExpiredProviderToken", "MissingProviderToken",
+    "Forbidden", "TooManyProviderTokenUpdates",
+}
 
 
 @dataclass(frozen=True, repr=False)
@@ -99,7 +108,9 @@ def fcm_outcome(error):
         ),
     ):
         return RETRY, "fcm_transient"
-    return FAILED, "invalid_argument" if isinstance(error, exceptions.InvalidArgumentError) else "fcm_configuration"
+    if isinstance(error, (exceptions.UnauthenticatedError, exceptions.PermissionDeniedError, GoogleAuthError)):
+        return FAILED, "fcm_configuration"
+    return FAILED, "invalid_argument" if isinstance(error, exceptions.InvalidArgumentError) else "fcm_rejected"
 
 
 @lru_cache(maxsize=1)
@@ -138,18 +149,20 @@ def apns_payload(message):
 
 
 def apns_outcome(response):
-    """Quarantine routing and topic errors without destroying valid registrations."""
+    """Only an individual destination failure warrants quarantine."""
     if response.status_code == 200:
         return ACCEPTED, ""
-    if response.status_code == 429 or response.status_code >= 500:
-        return RETRY, "apns_transient"
     try:
         reason = response.json().get("reason")
     except (ValueError, AttributeError):
         reason = None
+    if response.status_code in (401, 403) or reason in APNS_CONFIG_REASONS:
+        return FAILED, "apns_configuration"
+    if response.status_code == 429 or response.status_code >= 500:
+        return RETRY, "apns_transient"
     if response.status_code == 410 and reason == "Unregistered":
         return INVALID, "unregistered"
-    if reason in ("BadDeviceToken", "DeviceTokenNotForTopic", "BadTopic"):
+    if reason == "BadDeviceToken":
         return FAILED, "apns_quarantined"
     return FAILED, "apns_rejected"
 
@@ -166,7 +179,7 @@ class DirectProvider:
         """Read deployment-mounted key material only on a live APNs send."""
         now = int(time.time())
         if not self.bearer or not self.issued <= now < self.issued + 3000:
-            if not all((settings.APNS_TEAM_ID, settings.APNS_KEY_ID, settings.APNS_KEY_FILE)):
+            if not all((settings.APNS_TOPIC, settings.APNS_TEAM_ID, settings.APNS_KEY_ID, settings.APNS_KEY_FILE)):
                 raise ValueError("Missing APNs configuration")
             self.bearer = jwt.encode(
                 {"iss": settings.APNS_TEAM_ID, "iat": now},
@@ -188,11 +201,14 @@ class DirectProvider:
             headers, payload = apns_payload(message)
             headers["authorization"] = self.authorize()
             response = self.client.post(f"https://{host}/3/device/{message.token}", json=payload, headers=headers)
-            return apns_outcome(response)
+            result = apns_outcome(response)
+            if result[1] == "apns_configuration":
+                self.bearer = None
+            return result
         except (httpx.TransportError, TimeoutError, ConnectionError):
             return RETRY, "transport"
-        except (OSError, ValueError, jwt.PyJWTError):
-            return FAILED, "configuration"
+        except (OSError, ValueError, TypeError, jwt.PyJWTError, GoogleAuthError):
+            return FAILED, f"{message.provider}_configuration"
 
 
 @lru_cache(maxsize=1)
