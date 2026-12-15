@@ -7,6 +7,7 @@ from django.utils import timezone
 
 from events.models import Event, PublicationCandidate, VideoAsset
 from events.queries import ProtectedFieldMutationError
+from events.services.captions import converted_name
 from events.services.licenses import revoke_licenses
 from events.slugs import writable
 
@@ -57,6 +58,9 @@ def change_asset(pk, *, expected=None, **changes):
     asset = VideoAsset.objects.select_for_update().filter(pk=pk, **original).filter(**(expected or {})).first()
     if not asset:
         return None
+    if (caption := changes.get("captions_file")) and str(caption).lower().endswith(".srt"):
+        asset.captions_file = caption
+        changes["captions_file"] = converted_name(pk, asset.captions_file)
     moved = "event_id" in changes and changes["event_id"] != asset.event_id
     if moved:
         revoke_licenses(timezone.now(), "detached", video_asset_id=pk)
@@ -118,6 +122,9 @@ def save_asset(asset, args, kwargs):
         if asset.playable_on_mobile:
             raise ProtectedFieldMutationError("Certify assets through audit or ingest_source")
         models.Model.save(asset, *args, **kwargs)
+        if asset.captions_file and asset.captions_file.name.lower().endswith(".srt"):
+            asset.captions_file = converted_name(asset.pk, asset.captions_file)
+            models.Model.save(asset, update_fields=["captions_file"])
     else:
         fields = kwargs.get("update_fields")
         changes = {}

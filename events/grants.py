@@ -95,13 +95,10 @@ def safe_name(storage, name):
 
 
 def caption_url(request, asset):
-    """Expose WebVTT cues through the configured phase of the media rollout."""
+    """Issue a purpose-bound cue URL for either authenticated client."""
     if not asset.captions_file or not asset.captions_file.name.lower().endswith(".vtt"):
         return None
-    if settings.PROTECTED_MEDIA or settings.REVIEW_ENVIRONMENT:
-        path, _ = issue(request, asset, "caption", "captions/en.vtt")
-    else:
-        path = asset.captions_file.url
+    path, _ = issue(request, asset, "caption", "captions/en.vtt")
     return settings.PUBLIC_API_ORIGIN + path
 
 

@@ -6,6 +6,7 @@ from django.core.files.uploadedfile import UploadedFile
 from django.forms import TextInput
 
 from events.models import Event, EventPresenter, VideoAsset
+from events.services.captions import srt_to_vtt
 
 User = get_user_model()
 
@@ -33,6 +34,11 @@ class VideoAssetForm(forms.ModelForm):
         max_bytes = settings.CAPTIONS_MAX_FILE_BYTES
         if isinstance(captions_file, UploadedFile) and captions_file.size > max_bytes:
             raise ValidationError(f"Captions file is too large. The maximum size is {max_bytes / BYTES_PER_MIB:g} MiB.")
+        if isinstance(captions_file, UploadedFile) and captions_file.name.lower().endswith(".srt"):
+            try:
+                srt_to_vtt(captions_file)
+            finally:
+                captions_file.seek(0)
         return captions_file
 
     def clean(self):

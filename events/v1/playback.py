@@ -134,6 +134,8 @@ class MediaView(APIView):
             response["X-Accel-Redirect"] = f"/_protected/{root}/{self.directory}/{name}"
         else:
             response = stream_file_field(request, field)
+        if self.purpose == "caption" and response.status_code in (200, 206):
+            response["Content-Type"] = "text/vtt"
         if grant:
             response["Access-Control-Allow-Origin"] = "*"
             response["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, Accept-Ranges"

@@ -112,7 +112,7 @@ class EventSerializer(serializers.ModelSerializer):
     def get_has_captions(self, event) -> bool:
         """Indicate whether the selected source has a caption attachment."""
         video = event.playable_video()
-        return bool(video and video.captions_file)
+        return bool(video and video.captions_file and video.captions_file.name.lower().endswith(".vtt"))
 
     def get_thumbnail_url(self, event) -> str:
         """Qualify poster paths with the public origin even on loopback requests."""
@@ -213,10 +213,8 @@ class VideoAssetSerializer(serializers.ModelSerializer):
         return settings.PUBLIC_API_ORIGIN + path if path else None
 
     def get_captions_file(self, video) -> str | None:
-        """Preserve the legacy caption path until the protected WebVTT cutover."""
-        if settings.PROTECTED_MEDIA or settings.REVIEW_ENVIRONMENT:
-            return caption_url(self.context.get("request"), video)
-        return settings.PUBLIC_API_ORIGIN + video.captions_file.url if video.captions_file else None
+        """Return only grant-protected WebVTT cues."""
+        return caption_url(self.context.get("request"), video)
 
     video_file = serializers.SerializerMethodField()
     video_type = serializers.SerializerMethodField()
