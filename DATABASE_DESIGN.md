@@ -21,6 +21,18 @@ erDiagram
     UserDevice ||--o{ DeviceRegistrationReceipt : records
     auth_User ||--o{ DeviceRegistrationReceipt : requests
     DeviceSession ||--o{ ReattestProofUse : consumes
+    auth_User ||--o{ DeviceRevokeReceipt : confirms
+    auth_User ||--o{ FollowState : follows
+    auth_User ||--o{ FollowFloor : retains
+    auth_User ||--o{ MutationReceipt : submits
+    auth_User ||--o| NotificationPreference : configures
+    auth_User ||--o| UserInboxState : owns
+    Event ||--o{ NotificationDispatch : publishes
+    NotificationDispatch |o--o{ Notification : generates
+    Notification ||--o{ PushDelivery : schedules
+    DeviceSession ||--o{ PushDelivery : fences
+    UserDevice ||--o{ PushDelivery : targets
+    auth_User ||--o{ PushDelivery : owns
     auth_User ||--o{ Notification : receives
     Event |o--o{ Notification : concerns
     Event |o--o{ EventSlugAlias : claims
@@ -290,7 +302,82 @@ erDiagram
         json download_policy
         json maintenance
     }
+    DeviceRevokeReceipt {
+        bigint id PK
+        int user_id FK
+        uuid operation_id
+        json expected_session_ids
+        json response_json
+        datetime created_at
+    }
+    FollowState {
+        bigint id PK
+        int user_id FK
+        string target_type
+        bigint target_id
+        boolean following
+        bigint revision
+        datetime updated_at
+    }
+    FollowFloor {
+        bigint id PK
+        int user_id FK
+        string target_type
+        bigint target_id
+        bigint revision
+    }
+    MutationReceipt {
+        bigint id PK
+        int user_id FK
+        string scope
+        uuid mutation_id
+        string request_hash
+        json response_json
+        datetime created_at
+    }
+    NotificationPreference {
+        int user_id PK,FK
+        boolean new_sessions
+        boolean followed
+        boolean show_previews
+        time quiet_start
+        time quiet_end
+        json field_revisions
+    }
+    UserInboxState {
+        int user_id PK,FK
+        bigint last_seq
+        datetime last_display_at
+        bigint read_through_seq
+    }
+    NotificationDispatch {
+        bigint id PK
+        bigint event_id FK
+        string kind
+        json targets
+        boolean review_only
+        string state
+        bigint recipient_cursor
+        bigint delivery_cursor
+    }
+    PushDelivery {
+        bigint id PK
+        uuid notification_id FK
+        uuid device_id FK
+        uuid session_id FK
+        int user_id FK
+        string provider
+        string token_hash
+        int token_generation
+        string state
+        int attempts
+        datetime deliver_after
+        datetime next_attempt_at
+        uuid claim
+        datetime lease_until
+    }
     Notification {
+        bigint dispatch_id FK
         uuid id PK
         int user_id FK
         int event_id FK
@@ -310,6 +397,7 @@ erDiagram
         int event_id FK,UK
         datetime created_at
         datetime processed_at
+        json targets
     }
     ViewReceipt {
         bigint id PK

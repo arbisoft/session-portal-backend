@@ -75,3 +75,17 @@ def test_http_development_and_test_defaults(settings, monkeypatch):
     monkeypatch.delenv("DJANGO_ALLOWED_HOSTS", raising=False)
     local = run_path(base.__file__)
     assert not any(local.get(name) for name in ("SECURE_HSTS_SECONDS", "SESSION_COOKIE_SECURE", "CSRF_COOKIE_SECURE"))
+
+
+def test_explicit_origin_for_push(monkeypatch):
+    """Require a pinned staff origin before starting the delivery worker."""
+    monkeypatch.setattr("dotenv.load_dotenv", lambda: None)
+    monkeypatch.setenv("REVIEW_ENVIRONMENT", "0")
+    monkeypatch.delenv("ORIGIN_ID", raising=False)
+    monkeypatch.setenv("PUSH_DELIVERY_ENABLED", "0")
+    assert run_path(base.__file__)["ORIGIN_ID"] == "staff-staging"
+    monkeypatch.setenv("PUSH_DELIVERY_ENABLED", "1")
+    with pytest.raises(ValueError, match="ORIGIN_ID"):
+        run_path(base.__file__)
+    monkeypatch.setenv("ORIGIN_ID", "staff-prod")
+    assert run_path(base.__file__)["ORIGIN_ID"] == "staff-prod"

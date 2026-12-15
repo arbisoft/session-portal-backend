@@ -226,10 +226,8 @@ def test_unread_count_and_scope(catalog):
 
     client, asset = catalog
     user = DeviceSession.objects.get().user
-    for index, event in enumerate([asset.event, EventFactory(review_only=True), EventFactory(status="DRAFT")]):
-        Notification.objects.create(
-            user=user, user_seq=index + 1, display_at=timezone.now(), type="new_session", event=event
-        )
+    for event in [asset.event, EventFactory(review_only=True), EventFactory(status="DRAFT")]:
+        Notification.objects.insert_sequenced([Notification(user=user, type="new_session", event=event)])
     assert client.get("/api/v1/users/me/").data["unread_notifications"] == 1
     assert PublicationCandidate.objects.filter(event=asset.event).count() == 1
     change_asset(asset.pk, playable_on_mobile=False)

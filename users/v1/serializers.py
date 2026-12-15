@@ -1,9 +1,9 @@
 from rest_framework import serializers
 
 from django.contrib.auth import get_user_model
-from django.db.models import Q
 
-from events.visibility import client_for, visible_events_for
+from events.visibility import client_for
+from users.inbox import unread
 
 User = get_user_model()
 
@@ -49,12 +49,7 @@ class CurrentUserSerializer(UserSearchSerializer):
     def get_unread_notifications(self, user) -> int:
         """Count only unread rows still visible to this principal."""
         request = self.context.get("request")
-        eligible = visible_events_for(user, client=client_for(request) if request else "mobile")
-        return (
-            user.notifications.filter(read_at=None)
-            .filter(Q(type="system", event=None) | Q(event__in=eligible))
-            .count()
-        )
+        return unread(user, client_for(request) if request else "mobile")
 
 
 class DeviceSerializer(serializers.Serializer):

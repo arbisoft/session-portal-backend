@@ -219,6 +219,10 @@ CELERY_TASK_ROUTES = {
     'events.tasks.generate_renditions': {'queue': 'media'},
     'events.tasks.generate_thumbnails': {'queue': 'media'},
     'events.tasks.generate_hls': {'queue': 'media'},
+    'users.tasks.publish_notifications': {'queue': 'push'},
+    'users.tasks.repair_candidates': {'queue': 'push'},
+    'users.tasks.deliver_notifications': {'queue': 'push'},
+    'users.push.revoke.send_revoke': {'queue': 'push'},
 }
 CELERY_BEAT_SCHEDULE = {
     'reconcile-licences': {'task': 'events.tasks.reconcile_licences', 'schedule': 600},
@@ -236,6 +240,17 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'events.tasks.cleanup_upload_sessions',
         'schedule': 60 * 60,
     },
+    'directory-nightly': {'task': 'users.tasks.sync_directory', 'schedule': crontab(hour=2, minute=0)},
+    'directory-age': {'task': 'users.tasks.monitor_directory', 'schedule': 900},
+    'prune-hls': {'task': 'events.tasks.prune_hls', 'schedule': 3600},
+    'prune-progress-receipts': {'task': 'events.tasks.prune_progress_receipts', 'schedule': 86400},
+    'beat-heartbeat': {'task': 'users.tasks.beat_heartbeat', 'schedule': 60},
+    'expire-stale-sessions': {'task': 'users.tasks.expire_stale_sessions', 'schedule': 86400},
+    'flushexpiredtokens': {'task': 'users.tasks.prune_credentials', 'schedule': 86400},
+    'prune-engagement': {'task': 'users.tasks.prune_engagement', 'schedule': 86400},
+    'publish_notifications': {'task': 'users.tasks.publish_notifications', 'schedule': 60},
+    'repair_candidates': {'task': 'users.tasks.repair_candidates', 'schedule': 600},
+    'deliver_notifications': {'task': 'users.tasks.deliver_notifications', 'schedule': 60},
 }
 
 LOGGING = {
@@ -364,15 +379,6 @@ DIRECTORY_CUSTOMER = os.getenv("DIRECTORY_CUSTOMER", "")
 DIRECTORY_CREDENTIALS_FILE = os.getenv("DIRECTORY_CREDENTIALS_FILE")
 DIRECTORY_MIN_POPULATION = int(os.getenv("DIRECTORY_MIN_POPULATION") or "0")
 DIRECTORY_MAX_DISABLE = int(os.getenv("DIRECTORY_MAX_DISABLE", "5"))
-CELERY_BEAT_SCHEDULE.update({
-    "directory-nightly": {"task": "users.tasks.sync_directory", "schedule": crontab(hour=2, minute=0)},
-    "directory-age": {"task": "users.tasks.monitor_directory", "schedule": 900},
-    "prune-hls": {"task": "events.tasks.prune_hls", "schedule": 3600},
-    "prune-progress-receipts": {"task": "events.tasks.prune_progress_receipts", "schedule": 86400},
-    'beat-heartbeat': {'task': 'users.tasks.beat_heartbeat', 'schedule': 60},
-    'expire-stale-sessions': {'task': 'users.tasks.expire_stale_sessions', 'schedule': 86400},
-    'flushexpiredtokens': {'task': 'users.tasks.prune_credentials', 'schedule': 86400},
-})
 PROTECTED_MEDIA = REVIEW_ENVIRONMENT or os.getenv('PROTECTED_MEDIA') == '1'
 DEFAULT_EXCEPTION_REPORTER_FILTER = 'arbisoft_sessions_portal.privacy.PrivateReporterFilter'
 DEFAULT_EXCEPTION_REPORTER = 'arbisoft_sessions_portal.privacy.PrivateReporter'
@@ -390,3 +396,17 @@ SPECTACULAR_SETTINGS = {
         'EventStatus': 'events.models.Event.EventStatus',
     }
 }
+
+if PUSH_DELIVERY_ENABLED and not os.getenv('ORIGIN_ID'):
+    raise ValueError('ORIGIN_ID is required when push delivery is enabled')
+ORIGIN_ID = 'review' if REVIEW_ENVIRONMENT else os.getenv('ORIGIN_ID', 'staff-staging')
+if ORIGIN_ID not in (('review',) if REVIEW_ENVIRONMENT else ('staff-prod', 'staff-staging')):
+    raise ValueError('Invalid mobile push origin')
+# HTTP client access logs include the full APNs device URL.
+LOGGING['loggers']['httpx'] = {'level': 'WARNING', 'propagate': False, 'handlers': []}
+LOGGING['loggers']['httpcore'] = {'level': 'WARNING', 'propagate': False, 'handlers': []}
+APNS_TOPIC = os.getenv('APNS_TOPIC', 'com.arbisoft.sessions')
+APNS_TEAM_ID = '' if REVIEW_ENVIRONMENT else os.getenv('APNS_TEAM_ID', '')
+APNS_KEY_ID = '' if REVIEW_ENVIRONMENT else os.getenv('APNS_KEY_ID', '')
+APNS_KEY_FILE = '' if REVIEW_ENVIRONMENT else os.getenv('APNS_KEY_FILE', '')
+FCM_SERVICE_ACCOUNT_FILE = '' if REVIEW_ENVIRONMENT else os.getenv('FCM_SERVICE_ACCOUNT_FILE', '')

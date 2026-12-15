@@ -29,6 +29,20 @@ def queue_current(event):
         transaction.on_commit(partial(published, event.pk), robust=True)
 
 
+def publication_targets(event):
+    """Freeze the original audience before later taxonomy edits or republication."""
+    names = {
+        "tag": {str(row.pk): row.name for row in event.tags.order_by("pk")},
+        "playlist": {str(row.pk): row.name for row in event.playlists.order_by("pk")},
+        "presenter": {str(row.pk): row.get_full_name() or "Presenter" for row in event.presenters.order_by("pk")},
+    }
+    return {
+        "review_only": event.review_only,
+        "names": names,
+        **{kind: list(map(int, values)) for kind, values in names.items()},
+    }
+
+
 def touch(event):
     """Advance the visibility epoch and enqueue only the first eligible publication."""
     event.visibility_version += 1
@@ -42,7 +56,7 @@ def touch(event):
     ):
         event.first_eligible_at = timezone.now()
         if not event.publication_suppressed:
-            PublicationCandidate.objects.get_or_create(event=event)
+            PublicationCandidate.objects.get_or_create(event=event, defaults={"targets": publication_targets(event)})
             queue_current(event)
     models.Model.save(event, update_fields=["visibility_version", "first_eligible_at", "modified"])
 

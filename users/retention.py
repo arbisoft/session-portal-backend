@@ -1,0 +1,83 @@
+"""Retention limits for offline retries, installation fences and publication history."""
+
+from datetime import timedelta
+
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+
+from events.models import ViewReceipt
+from users import identity
+from users.models import (
+    DeviceRegistrationReceipt,
+    DeviceRevokeReceipt,
+    DeviceSession,
+    FollowFloor,
+    FollowState,
+    MutationReceipt,
+    Notification,
+    PushDelivery,
+    ReattestProofUse,
+    UserDevice,
+)
+from users.sessions import clear_token, close_family
+
+
+def prune_receipts(now):
+    """Protect a full month of retries and every still-verifiable proof."""
+    ReattestProofUse.objects.filter(retain_until__lt=now).delete()
+    cutoff = now - timedelta(days=31)
+    for model in (DeviceRegistrationReceipt, ViewReceipt, MutationReceipt, DeviceRevokeReceipt):
+        model.objects.filter(created_at__lt=cutoff).delete()
+
+
+def compact_follows(cutoff):
+    """Keep a revision floor even after deleting the visible unfollow tombstone."""
+    stale = FollowState.objects.filter(following=False, updated_at__lt=cutoff)
+    for user_id in stale.values_list("user_id", flat=True).distinct().iterator():
+        with transaction.atomic():
+            identity.advisory_lock("follow", user_id)
+            rows = list(stale.select_for_update().filter(user_id=user_id))
+            FollowFloor.objects.bulk_create(
+                [
+                    FollowFloor(
+                        user_id=user_id, target_type=row.target_type, target_id=row.target_id, revision=row.revision
+                    )
+                    for row in rows
+                ],
+                update_conflicts=True,
+                unique_fields=["user", "target_type", "target_id"],
+                update_fields=["revision"],
+            )
+            stale.filter(pk__in=[row.pk for row in rows]).delete()
+
+
+def prune_devices(cutoff):
+    """Keep installation bindings, counters and eviction markers after device retirement."""
+    stale = UserDevice.objects.filter(last_seen_at__lt=cutoff).filter(
+        Q(active_session__isnull=False) | Q(push_token__isnull=False)
+    )
+    for pk in stale.values_list("pk", flat=True).iterator():
+        with transaction.atomic():
+            device = stale.select_for_update(skip_locked=True).filter(pk=pk).first()
+            if not device:
+                continue
+            family = (
+                DeviceSession.objects.select_for_update().filter(pk=device.active_session_id, device=device).first()
+            )
+            now = timezone.now()
+            if family and not family.expired_at and not family.revoked_at:
+                if family.last_seen_at and family.last_seen_at >= cutoff:
+                    continue
+                family.device = device
+                close_family(family, now, "expired" if family.refresh_expires_at <= now else "inactive_device")
+            elif device.push_token:
+                clear_token(device, now)
+
+
+def prune_engagement(now):
+    """Apply independent delivery, inbox and tombstone windows without deleting dispatch decisions."""
+    PushDelivery.objects.filter(created_at__lt=now - timedelta(days=30)).delete()
+    Notification.objects.filter(created_at__lt=now - timedelta(days=180)).delete()
+    compact_follows(now - timedelta(days=90))
+    prune_devices(now - timedelta(days=90))

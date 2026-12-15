@@ -1,0 +1,493 @@
+{
+  "format_version": 1,
+  "test_only": true,
+  "warning": "Public test-only P-256 scalars and nonces. Never use in production.",
+  "vectors": [
+    {
+      "id": "new-prod",
+      "recipient_private": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE",
+      "recipient_public": "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU",
+      "ephemeral_private": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAs",
+      "nonce": "AAECAwQFBgcICQoL",
+      "kid": "a",
+      "route": {
+        "v": "1",
+        "origin_id": "staff-prod",
+        "session_id": "abcdef00-1234-4123-8567-000000000001",
+        "notification_id": "2468abcd-0000-4000-b000-123456789001",
+        "event_id": "1",
+        "type": "new_session"
+      },
+      "content": {
+        "title": "Session 1",
+        "body": "New session available",
+        "badge": 0
+      },
+      "plaintext": "eyJ0aXRsZSI6IlNlc3Npb24gMSIsImJvZHkiOiJOZXcgc2Vzc2lvbiBhdmFpbGFibGUiLCJiYWRnZSI6MH0",
+      "aad": "MXxzdGFmZi1wcm9kfGFiY2RlZjAwLTEyMzQtNDEyMy04NTY3LTAwMDAwMDAwMDAwMXwyNDY4YWJjZC0wMDAwLTQwMDAtYjAwMC0xMjM0NTY3ODkwMDF8MXxuZXdfc2Vzc2lvbg",
+      "shared_x": "PtETt4g7TFkGODedsMIc2hZ0LtAlUEi_QzOR03S8IdE",
+      "hkdf_info": "c3AtcHVzaC12MXwxfHN0YWZmLXByb2R8YWJjZGVmMDAtMTIzNC00MTIzLTg1NjctMDAwMDAwMDAwMDAxfDI0NjhhYmNkLTAwMDAtNDAwMC1iMDAwLTEyMzQ1Njc4OTAwMXwxfG5ld19zZXNzaW9u",
+      "aes_key": "4RL41V19DEUYDEUyfMbL2tjRo315f9TkWGuCxanWzA8",
+      "pv": {
+        "kid": "a",
+        "epk": "BD7RE7eIO0xZBjg3nbDCHNoWdC7QJVBIv0MzkdN0vCHRkJkgmszEyKIkyEOvpPTGigkNBNpemIna4vju_OgqN0A",
+        "iv": "AAECAwQFBgcICQoL",
+        "ct": "DMDRn_-U0CntHfQmQEf4_LVqTAjP6ZnA052a5aZ9_W483mn-V4HCapY7CjClLNvPBRQpf-viO6cxVVYeH6lfW31WfK4Eu_MbySHdZaTN"
+      },
+      "fcm_pv": "{\"kid\":\"a\",\"epk\":\"BD7RE7eIO0xZBjg3nbDCHNoWdC7QJVBIv0MzkdN0vCHRkJkgmszEyKIkyEOvpPTGigkNBNpemIna4vju_OgqN0A\",\"iv\":\"AAECAwQFBgcICQoL\",\"ct\":\"DMDRn_-U0CntHfQmQEf4_LVqTAjP6ZnA052a5aZ9_W483mn-V4HCapY7CjClLNvPBRQpf-viO6cxVVYeH6lfW31WfK4Eu_MbySHdZaTN\"}"
+    },
+    {
+      "id": "match-staging",
+      "recipient_private": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI",
+      "recipient_public": "BHzyexiNA09-ilI4AwS1GsPAiWnid_IbNaYLSPxHZpl4B3dVENuO0EApPZrGn3Qw27p9reY86YIpngS3nSJ4c9E",
+      "ephemeral_private": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAw",
+      "nonce": "DA0ODxAREhMUFRYX",
+      "kid": "TEST_0123456789-",
+      "route": {
+        "v": "1",
+        "origin_id": "staff-staging",
+        "session_id": "abcdef00-1234-4123-8567-000000000002",
+        "notification_id": "2468abcd-0000-4000-b000-123456789002",
+        "event_id": "9223372036854775807",
+        "type": "followed_match"
+      },
+      "content": {
+        "title": "اردو • Café 🎧",
+        "body": "From 李明",
+        "badge": 2147483647
+      },
+      "plaintext": "eyJ0aXRsZSI6Itin2LHYr9mIIOKAoiBDYWbDqSDwn46nIiwiYm9keSI6IkZyb20g5p2O5piOIiwiYmFkZ2UiOjIxNDc0ODM2NDd9",
+      "aad": "MXxzdGFmZi1zdGFnaW5nfGFiY2RlZjAwLTEyMzQtNDEyMy04NTY3LTAwMDAwMDAwMDAwMnwyNDY4YWJjZC0wMDAwLTQwMDAtYjAwMC0xMjM0NTY3ODkwMDJ8OTIyMzM3MjAzNjg1NDc3NTgwN3xmb2xsb3dlZF9tYXRjaA",
+      "shared_x": "20dJGOxirX62Uriwr1haupsvOUcjqxA3duJ9fYwqpMs",
+      "hkdf_info": "c3AtcHVzaC12MXwxfHN0YWZmLXN0YWdpbmd8YWJjZGVmMDAtMTIzNC00MTIzLTg1NjctMDAwMDAwMDAwMDAyfDI0NjhhYmNkLTAwMDAtNDAwMC1iMDAwLTEyMzQ1Njc4OTAwMnw5MjIzMzcyMDM2ODU0Nzc1ODA3fGZvbGxvd2VkX21hdGNo",
+      "aes_key": "Lj8g6IbR_cjdw1IHbOfKCVTVbkldryhpEsyWSWU9600",
+      "pv": {
+        "kid": "TEST_0123456789-",
+        "epk": "BHQd1b2oF9leRiZTcyDl1VF5mDAosvgsmdUAxe6GJOPEB3C0apw4X9xWc4NVSIexVI7rkSw1ulynGZX_Is1EgdM",
+        "iv": "DA0ODxAREhMUFRYX",
+        "ct": "SQQDYzDw5CPBonb51Un045FTXon_YRi9R0A4ZexCqWI2be7trOXV1g817FX7V72cljlCSh9ZznhOGE8wZKhwdYrvbbpBOhO2F0i-QRuUSHa1cX06zUSSeyI91g"
+      },
+      "fcm_pv": "{\"kid\":\"TEST_0123456789-\",\"epk\":\"BHQd1b2oF9leRiZTcyDl1VF5mDAosvgsmdUAxe6GJOPEB3C0apw4X9xWc4NVSIexVI7rkSw1ulynGZX_Is1EgdM\",\"iv\":\"DA0ODxAREhMUFRYX\",\"ct\":\"SQQDYzDw5CPBonb51Un045FTXon_YRi9R0A4ZexCqWI2be7trOXV1g817FX7V72cljlCSh9ZznhOGE8wZKhwdYrvbbpBOhO2F0i-QRuUSHa1cX06zUSSeyI91g\"}"
+    },
+    {
+      "id": "match-prod",
+      "recipient_private": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM",
+      "recipient_public": "BF7L5NGmMwpEyPfvlR1L8WXmxrch762phftBZhvG5_1shzRkDEmY_343SwbOGmSi7NgqsDY4T7g9mnmxJ6J9UDI",
+      "ephemeral_private": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALg",
+      "nonce": "GBkaGxwdHh8gISIj",
+      "kid": "k3",
+      "route": {
+        "v": "1",
+        "origin_id": "staff-prod",
+        "session_id": "abcdef00-1234-4123-8567-000000000003",
+        "notification_id": "2468abcd-0000-4000-b000-123456789003",
+        "event_id": "987654321",
+        "type": "followed_match"
+      },
+      "content": {
+        "title": "Line\n\"two\"",
+        "body": "From A\\B",
+        "badge": 7
+      },
+      "plaintext": "eyJ0aXRsZSI6IkxpbmVcblwidHdvXCIiLCJib2R5IjoiRnJvbSBBXFxCIiwiYmFkZ2UiOjd9",
+      "aad": "MXxzdGFmZi1wcm9kfGFiY2RlZjAwLTEyMzQtNDEyMy04NTY3LTAwMDAwMDAwMDAwM3wyNDY4YWJjZC0wMDAwLTQwMDAtYjAwMC0xMjM0NTY3ODkwMDN8OTg3NjU0MzIxfGZvbGxvd2VkX21hdGNo",
+      "shared_x": "AHW6jTQwSV_GieECS0jkj07E0u2l1bj4rXY32r8GXfM",
+      "hkdf_info": "c3AtcHVzaC12MXwxfHN0YWZmLXByb2R8YWJjZGVmMDAtMTIzNC00MTIzLTg1NjctMDAwMDAwMDAwMDAzfDI0NjhhYmNkLTAwMDAtNDAwMC1iMDAwLTEyMzQ1Njc4OTAwM3w5ODc2NTQzMjF8Zm9sbG93ZWRfbWF0Y2g",
+      "aes_key": "KwjXYc8-BXkw2lgkhT31ojqFgSU40pD1by0wBeP5cX0",
+      "pv": {
+        "kid": "k3",
+        "epk": "BN51F8wrw3zkBgMQh-Z6gWpOyxCtTjiqVTRQxW-qVFtFxOI40_ClqMzbctbZgM0k9C1zOE8cmoFQ9KONFdbiou8",
+        "iv": "GBkaGxwdHh8gISIj",
+        "ct": "3TI_O10Y8CQTZas94sBdU4OAwFM9ZxyGGpfD1iTZEUWLRgbU6X0wAgy46m0e_TMhR-P21Y6vAkZ73js-zJaBhPBTur52Jw"
+      },
+      "fcm_pv": "{\"kid\":\"k3\",\"epk\":\"BN51F8wrw3zkBgMQh-Z6gWpOyxCtTjiqVTRQxW-qVFtFxOI40_ClqMzbctbZgM0k9C1zOE8cmoFQ9KONFdbiou8\",\"iv\":\"GBkaGxwdHh8gISIj\",\"ct\":\"3TI_O10Y8CQTZas94sBdU4OAwFM9ZxyGGpfD1iTZEUWLRgbU6X0wAgy46m0e_TMhR-P21Y6vAkZ73js-zJaBhPBTur52Jw\"}"
+    },
+    {
+      "id": "new-staging",
+      "recipient_private": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ",
+      "recipient_public": "BOJTSjUy0I-7oC3eZZ7mK9ADH-LbeFWW71CTAkRrAwhS4PFXWkxjPMcZ3-5f2oYtdk78lsPzDuAFXELCPxhO2MY",
+      "ephemeral_private": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA4",
+      "nonce": "JCUmJygpKissLS4v",
+      "kid": "k4",
+      "route": {
+        "v": "1",
+        "origin_id": "staff-staging",
+        "session_id": "abcdef00-1234-4123-8567-000000000004",
+        "notification_id": "2468abcd-0000-4000-b000-123456789004",
+        "event_id": "42",
+        "type": "new_session"
+      },
+      "content": {
+        "title": "é",
+        "body": "New session available",
+        "badge": 1
+      },
+      "plaintext": "eyJ0aXRsZSI6ImXMgSIsImJvZHkiOiJOZXcgc2Vzc2lvbiBhdmFpbGFibGUiLCJiYWRnZSI6MX0",
+      "aad": "MXxzdGFmZi1zdGFnaW5nfGFiY2RlZjAwLTEyMzQtNDEyMy04NTY3LTAwMDAwMDAwMDAwNHwyNDY4YWJjZC0wMDAwLTQwMDAtYjAwMC0xMjM0NTY3ODkwMDR8NDJ8bmV3X3Nlc3Npb24",
+      "shared_x": "b5oU-7zygVpC6LWV0NWg65VkY0lvZ9wNYKdSCoP7Yy4",
+      "hkdf_info": "c3AtcHVzaC12MXwxfHN0YWZmLXN0YWdpbmd8YWJjZGVmMDAtMTIzNC00MTIzLTg1NjctMDAwMDAwMDAwMDA0fDI0NjhhYmNkLTAwMDAtNDAwMC1iMDAwLTEyMzQ1Njc4OTAwNHw0MnxuZXdfc2Vzc2lvbg",
+      "aes_key": "vhBZvuJ70eJmbRNy5C6DB5XLGteTNZ2gYZECk5_QNog",
+      "pv": {
+        "kid": "k4",
+        "epk": "BFTnegAcOGK5enZkf0M23zzxJqy-egacXlcJJ3Mk0pIL9Znxuyn0MXVCEh-MBaLnw3Fx6ndzUJAIG6fIL2DQs3U",
+        "iv": "JCUmJygpKissLS4v",
+        "ct": "aqVAXfDpa8H6QzXzhM4LOth9SmLf1Fj5TAsHWaaG7fj41V45vSyzMZEnFpW_XzSR6A4XZxbLCKx721BsZ-eJD1pPhSlthW1K"
+      },
+      "fcm_pv": "{\"kid\":\"k4\",\"epk\":\"BFTnegAcOGK5enZkf0M23zzxJqy-egacXlcJJ3Mk0pIL9Znxuyn0MXVCEh-MBaLnw3Fx6ndzUJAIG6fIL2DQs3U\",\"iv\":\"JCUmJygpKissLS4v\",\"ct\":\"aqVAXfDpa8H6QzXzhM4LOth9SmLf1Fj5TAsHWaaG7fj41V45vSyzMZEnFpW_XzSR6A4XZxbLCKx721BsZ-eJD1pPhSlthW1K\"}"
+    }
+  ],
+  "negatives": [
+    {
+      "id": "version",
+      "base": "new-prod",
+      "error": "route",
+      "route": {
+        "v": "2"
+      }
+    },
+    {
+      "id": "review",
+      "base": "new-prod",
+      "error": "route",
+      "route": {
+        "origin_id": "review"
+      }
+    },
+    {
+      "id": "unknown-origin",
+      "base": "new-prod",
+      "error": "route",
+      "route": {
+        "origin_id": "staff-dev"
+      }
+    },
+    {
+      "id": "uppercase",
+      "base": "new-prod",
+      "error": "route",
+      "route": {
+        "session_id": "ABCDEF00-1234-4123-8567-000000000001"
+      }
+    },
+    {
+      "id": "unhyphenated",
+      "base": "new-prod",
+      "error": "route",
+      "route": {
+        "notification_id": "2468abcd00004000b000123456789001"
+      }
+    },
+    {
+      "id": "bad-session",
+      "base": "new-prod",
+      "error": "route",
+      "route": {
+        "session_id": "bad"
+      }
+    },
+    {
+      "id": "zero",
+      "base": "new-prod",
+      "error": "route",
+      "route": {
+        "event_id": "0"
+      }
+    },
+    {
+      "id": "negative",
+      "base": "new-prod",
+      "error": "route",
+      "route": {
+        "event_id": "-1"
+      }
+    },
+    {
+      "id": "leading-zero",
+      "base": "new-prod",
+      "error": "route",
+      "route": {
+        "event_id": "01"
+      }
+    },
+    {
+      "id": "whitespace",
+      "base": "new-prod",
+      "error": "route",
+      "route": {
+        "event_id": "1 "
+      }
+    },
+    {
+      "id": "revoke",
+      "base": "new-prod",
+      "error": "route",
+      "route": {
+        "type": "revoke"
+      }
+    },
+    {
+      "id": "unknown-type",
+      "base": "new-prod",
+      "error": "route",
+      "route": {
+        "type": "other"
+      }
+    },
+    {
+      "id": "altered-origin_id",
+      "base": "new-prod",
+      "error": "authentication",
+      "route": {
+        "origin_id": "staff-staging"
+      }
+    },
+    {
+      "id": "altered-session_id",
+      "base": "new-prod",
+      "error": "authentication",
+      "route": {
+        "session_id": "abcdef00-1234-4123-8567-000000000002"
+      }
+    },
+    {
+      "id": "altered-notification_id",
+      "base": "new-prod",
+      "error": "authentication",
+      "route": {
+        "notification_id": "2468abcd-0000-4000-b000-123456789002"
+      }
+    },
+    {
+      "id": "altered-event_id",
+      "base": "new-prod",
+      "error": "authentication",
+      "route": {
+        "event_id": "9223372036854775807"
+      }
+    },
+    {
+      "id": "altered-type",
+      "base": "new-prod",
+      "error": "authentication",
+      "route": {
+        "type": "followed_match"
+      }
+    },
+    {
+      "id": "wrong-kid",
+      "base": "new-prod",
+      "error": "key_id",
+      "pv": {
+        "kid": "another"
+      }
+    },
+    {
+      "id": "absent-key",
+      "base": "new-prod",
+      "error": "key_unavailable",
+      "recipient_private": null
+    },
+    {
+      "id": "wrong-key",
+      "base": "new-prod",
+      "error": "authentication",
+      "recipient_private": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI"
+    },
+    {
+      "id": "alternate-point",
+      "base": "new-prod",
+      "error": "authentication",
+      "pv": {
+        "epk": "BHQd1b2oF9leRiZTcyDl1VF5mDAosvgsmdUAxe6GJOPEB3C0apw4X9xWc4NVSIexVI7rkSw1ulynGZX_Is1EgdM"
+      }
+    },
+    {
+      "id": "changed-nonce",
+      "base": "new-prod",
+      "error": "authentication",
+      "pv": {
+        "iv": "AQECAwQFBgcICQoL"
+      }
+    },
+    {
+      "id": "changed-ciphertext",
+      "base": "new-prod",
+      "error": "authentication",
+      "pv": {
+        "ct": "DcDRn_-U0CntHfQmQEf4_LVqTAjP6ZnA052a5aZ9_W483mn-V4HCapY7CjClLNvPBRQpf-viO6cxVVYeH6lfW31WfK4Eu_MbySHdZaTN"
+      }
+    },
+    {
+      "id": "changed-tag",
+      "base": "new-prod",
+      "error": "authentication",
+      "pv": {
+        "ct": "DMDRn_-U0CntHfQmQEf4_LVqTAjP6ZnA052a5aZ9_W483mn-V4HCapY7CjClLNvPBRQpf-viO6cxVVYeH6lfW31WfK4Eu_MbySHdZaTM"
+      }
+    },
+    {
+      "id": "no-preview",
+      "base": "new-prod",
+      "error": "absent",
+      "pv": null
+    },
+    {
+      "id": "missing-epk",
+      "base": "new-prod",
+      "error": "envelope",
+      "pv": {
+        "epk": null
+      }
+    },
+    {
+      "id": "missing-kid",
+      "base": "new-prod",
+      "error": "envelope",
+      "pv": {
+        "kid": null
+      }
+    },
+    {
+      "id": "missing-iv",
+      "base": "new-prod",
+      "error": "envelope",
+      "pv": {
+        "iv": null
+      }
+    },
+    {
+      "id": "missing-ct",
+      "base": "new-prod",
+      "error": "envelope",
+      "pv": {
+        "ct": null
+      }
+    },
+    {
+      "id": "padded-epk",
+      "base": "new-prod",
+      "error": "encoding",
+      "pv": {
+        "epk": "BD7RE7eIO0xZBjg3nbDCHNoWdC7QJVBIv0MzkdN0vCHRkJkgmszEyKIkyEOvpPTGigkNBNpemIna4vju_OgqN0A="
+      }
+    },
+    {
+      "id": "non-url-epk",
+      "base": "new-prod",
+      "error": "encoding",
+      "pv": {
+        "epk": "+D7RE7eIO0xZBjg3nbDCHNoWdC7QJVBIv0MzkdN0vCHRkJkgmszEyKIkyEOvpPTGigkNBNpemIna4vju_OgqN0A"
+      }
+    },
+    {
+      "id": "padded-iv",
+      "base": "new-prod",
+      "error": "encoding",
+      "pv": {
+        "iv": "AAECAwQFBgcICQoL="
+      }
+    },
+    {
+      "id": "non-url-iv",
+      "base": "new-prod",
+      "error": "encoding",
+      "pv": {
+        "iv": "+AECAwQFBgcICQoL"
+      }
+    },
+    {
+      "id": "padded-ct",
+      "base": "new-prod",
+      "error": "encoding",
+      "pv": {
+        "ct": "DMDRn_-U0CntHfQmQEf4_LVqTAjP6ZnA052a5aZ9_W483mn-V4HCapY7CjClLNvPBRQpf-viO6cxVVYeH6lfW31WfK4Eu_MbySHdZaTN="
+      }
+    },
+    {
+      "id": "non-url-ct",
+      "base": "new-prod",
+      "error": "encoding",
+      "pv": {
+        "ct": "+MDRn_-U0CntHfQmQEf4_LVqTAjP6ZnA052a5aZ9_W483mn-V4HCapY7CjClLNvPBRQpf-viO6cxVVYeH6lfW31WfK4Eu_MbySHdZaTN"
+      }
+    },
+    {
+      "id": "short-iv",
+      "base": "new-prod",
+      "error": "nonce",
+      "pv": {
+        "iv": "AAAAAAAAAAAAAAA"
+      }
+    },
+    {
+      "id": "long-iv",
+      "base": "new-prod",
+      "error": "nonce",
+      "pv": {
+        "iv": "AAAAAAAAAAAAAAAAAA"
+      }
+    },
+    {
+      "id": "short-tag",
+      "base": "new-prod",
+      "error": "ciphertext",
+      "pv": {
+        "ct": "AAAAAAAAAAAAAAAAAAAA"
+      }
+    },
+    {
+      "id": "compressed",
+      "base": "new-prod",
+      "error": "point",
+      "pv": {
+        "epk": "Aj7RE7eIO0xZBjg3nbDCHNoWdC7QJVBIv0MzkdN0vCHR"
+      },
+      "registration": true
+    },
+    {
+      "id": "off-curve",
+      "base": "new-prod",
+      "error": "point",
+      "pv": {
+        "epk": "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "registration": true
+    },
+    {
+      "id": "truncated",
+      "base": "new-prod",
+      "error": "point",
+      "pv": {
+        "epk": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "registration": true
+    },
+    {
+      "id": "empty-kid",
+      "base": "new-prod",
+      "error": "key_id",
+      "pv": {
+        "kid": ""
+      },
+      "registration": true
+    },
+    {
+      "id": "invalid-kid",
+      "base": "new-prod",
+      "error": "key_id",
+      "pv": {
+        "kid": "bad!"
+      },
+      "registration": true
+    },
+    {
+      "id": "long-kid",
+      "base": "new-prod",
+      "error": "key_id",
+      "pv": {
+        "kid": "xxxxxxxxxxxxxxxxx"
+      },
+      "registration": true
+    }
+  ]
+}

@@ -3,7 +3,7 @@ import uuid
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
-from django.db import models
+from django.db import connection, models, transaction
 from django.db.models import Q
 
 User = get_user_model()
@@ -59,6 +59,7 @@ class UserDevice(models.Model):
     device_id = models.UUIDField(primary_key=True)
     installation_secret_hash = models.CharField(max_length=64)
     push_eviction_seq = models.PositiveBigIntegerField(default=0)
+    push_quarantined = models.BooleanField(default=False)
     platform = models.CharField(max_length=10, choices=PLATFORMS)
     model = models.CharField(max_length=64, blank=True)
     os_version = models.CharField(max_length=32, blank=True)
@@ -126,7 +127,7 @@ class DeviceRegistrationReceipt(models.Model):
     operation_id = models.UUIDField()
     request_hash = models.CharField(max_length=64)
     response_json = models.JSONField()
-    created_at = models.DateTimeField(auto_now_add=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:
         constraints = [
@@ -149,7 +150,7 @@ class ReattestProofUse(models.Model):
     session = models.ForeignKey(DeviceSession, on_delete=models.CASCADE)
     request_hash = models.CharField(max_length=64)
     recovery_id = models.UUIDField(null=True, unique=True)
-    retain_until = models.DateTimeField()
+    retain_until = models.DateTimeField(db_index=True)
     created_at = models.DateTimeField()
 
 
@@ -222,8 +223,46 @@ class MobileAppConfig(models.Model):
                 raise ValidationError({"flag_min_versions": "HLS requires version 1.1.0 or later."})
 
 
+class NotificationManager(models.Manager):
+    """Serialize inbox inserts and bulk reads on the same recipient locks."""
+
+    def lock_inboxes(self, ids) -> dict:
+        """Create missing allocators and acquire all recipient locks in the same order."""
+        ordered = sorted(set(ids))
+        UserInboxState.objects.bulk_create([UserInboxState(user_id=pk) for pk in ordered], ignore_conflicts=True)
+        return {
+            state.pk: state
+            for state in UserInboxState.objects.select_for_update().filter(pk__in=ordered).order_by("pk")
+        }
+
+    @transaction.atomic
+    def insert_sequenced(self, items: list) -> None:
+        """Allocate one sequence per recipient using database time after acquiring the locks."""
+        if not items:
+            return
+        by_user = {item.user_id: item for item in items}
+        if len(by_user) != len(items):
+            raise ValueError("Only one notification per recipient in a dispatch batch")
+        self.lock_inboxes(by_user)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE inbox_userinboxstate
+                SET last_seq = last_seq + 1, last_display_at = GREATEST(last_display_at, clock_timestamp())
+                WHERE user_id = ANY(%s) RETURNING user_id, last_seq, last_display_at
+            """,
+                [list(by_user)],
+            )
+            for user_id, seq, display in cursor.fetchall():
+                by_user[user_id].user_seq = seq
+                by_user[user_id].display_at = display
+        self.bulk_create(items)
+
+
 class Notification(models.Model):
     """Inbox rows counted by the current-user endpoint."""
+
+    dispatch = models.ForeignKey("NotificationDispatch", null=True, on_delete=models.SET_NULL)
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4)
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="notifications")
@@ -232,14 +271,19 @@ class Notification(models.Model):
     title = models.CharField(max_length=200)
     body = models.CharField(max_length=300, blank=True)
     data = models.JSONField(default=dict)
-    created_at = models.DateTimeField(auto_now_add=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     read_at = models.DateTimeField(null=True)
     display_at = models.DateTimeField()
     user_seq = models.PositiveBigIntegerField()
 
+    objects = NotificationManager()
+
     class Meta:
         indexes = [models.Index(fields=["user"], condition=Q(read_at__isnull=True), name="notif_unread")]
-        constraints = [models.UniqueConstraint(fields=["user", "user_seq"], name="uniq_user_seq")]
+        constraints = [
+            models.UniqueConstraint(fields=["user", "user_seq"], name="uniq_user_seq"),
+            models.UniqueConstraint(fields=["user", "dispatch"], name="uniq_recipient_dispatch"),
+        ]
 
 
 class DirectoryRun(models.Model):
@@ -261,3 +305,184 @@ class DirectoryRun(models.Model):
 
     class Meta:
         indexes = [models.Index(fields=["customer", "status", "-started_at"])]
+
+
+class DeviceRevokeReceipt(models.Model):
+    """Freeze confirmed session IDs and their disposition across retries."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    operation_id = models.UUIDField()
+    request_hash = models.CharField(max_length=64)
+    expected_session_ids = models.JSONField()
+    response_json = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user", "operation_id"], name="uniq_device_revoke_op")]
+
+    def __str__(self):
+        return str(self.operation_id)
+
+
+class FollowKey(models.Model):
+    """Identify a follow even after the referenced object disappears."""
+
+    class Target(models.TextChoices):
+        """The three subscribable catalog dimensions."""
+
+        TAG = "tag"
+        PLAYLIST = "playlist"
+        PRESENTER = "presenter"
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    target_type = models.CharField(max_length=10, choices=Target.choices)
+    target_id = models.PositiveBigIntegerField()
+    revision = models.PositiveBigIntegerField(default=0)
+
+    class Meta:
+        abstract = True
+
+    def __str__(self):
+        return f"{self.user_id}/{self.target_type}/{self.target_id}"
+
+
+class FollowState(FollowKey):
+    """Store desired state including recent unfollows."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="follows")
+    following = models.BooleanField()
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user", "target_type", "target_id"], name="uniq_follow")]
+        indexes = [
+            models.Index(fields=["target_type", "target_id", "following"]),
+            models.Index(fields=["following", "updated_at"]),
+        ]
+
+
+class FollowFloor(FollowKey):
+    """Keep the last revision of a compacted tombstone."""
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["user", "target_type", "target_id"], name="uniq_follow_floor")
+        ]
+
+
+class MutationReceipt(models.Model):
+    """Return the original result even if the target has subsequently changed."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    scope = models.CharField(max_length=12, choices=[("follow", "follow"), ("prefs", "prefs")])
+    target_key = models.CharField(max_length=64)
+    mutation_id = models.UUIDField()
+    request_hash = models.CharField(max_length=64)
+    response_json = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["user", "scope", "mutation_id"], name="uniq_mutation_receipt")
+        ]
+
+    def __str__(self):
+        return f"{self.scope}/{self.mutation_id}"
+
+
+class NotificationPreference(models.Model):
+    """Account-wide alert choices with independent field revisions."""
+
+    user = models.OneToOneField(User, primary_key=True, on_delete=models.CASCADE)
+    new_sessions = models.BooleanField(default=True)
+    followed = models.BooleanField(default=True)
+    show_previews = models.BooleanField(default=False)
+    quiet_start = models.TimeField(null=True)
+    quiet_end = models.TimeField(null=True)
+    field_revisions = models.JSONField(default=dict)
+
+    def __str__(self):
+        return f"Preferences for {self.user_id}"
+
+
+class UserInboxState(models.Model):
+    """Serialize sequence allocation and bulk read watermarks per recipient."""
+
+    user = models.OneToOneField(User, primary_key=True, on_delete=models.CASCADE)
+    last_seq = models.PositiveBigIntegerField(default=0)
+    last_display_at = models.DateTimeField(null=True)
+    read_through_seq = models.PositiveBigIntegerField(default=0)
+
+    class Meta:
+        db_table = "inbox_userinboxstate"
+
+    def __str__(self):
+        return f"Inbox {self.user_id} at {self.last_seq}"
+
+
+class NotificationDispatch(models.Model):
+    """One permanent publication decision with two resumable scans."""
+
+    class State(models.TextChoices):
+        """Cursor stages committed together with each batch."""
+
+        PENDING = "pending"
+        RECIPIENTS = "recipients_done"
+        DONE = "deliveries_done"
+
+    event = models.ForeignKey("events.Event", on_delete=models.CASCADE)
+    kind = models.CharField(max_length=20, default="new_session")
+    targets = models.JSONField()
+    review_only = models.BooleanField()
+    state = models.CharField(max_length=20, choices=State.choices, default=State.PENDING, db_index=True)
+    recipient_cursor = models.PositiveBigIntegerField(default=0)
+    delivery_cursor = models.PositiveBigIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["event", "kind"], name="uniq_event_dispatch")]
+
+    def __str__(self):
+        return f"{self.kind}/{self.event_id}"
+
+
+class PushDelivery(models.Model):
+    """Lease an alert to one worker without duplicating the raw provider token."""
+
+    class State(models.TextChoices):
+        """Terminal and recoverable provider outcomes."""
+
+        PENDING = "pending"
+        SENDING = "sending"
+        ACCEPTED = "accepted"
+        FAILED = "failed"
+        INVALID = "invalid_token"
+        SKIPPED = "skipped"
+
+    notification = models.ForeignKey(Notification, on_delete=models.CASCADE)
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    session = models.ForeignKey(DeviceSession, on_delete=models.CASCADE)
+    device = models.ForeignKey(UserDevice, on_delete=models.CASCADE)
+    provider = models.CharField(max_length=8)
+    token_hash = models.CharField(max_length=64)
+    token_generation = models.PositiveIntegerField()
+    state = models.CharField(max_length=16, choices=State.choices, default=State.PENDING)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    deliver_after = models.DateTimeField()
+    next_attempt_at = models.DateTimeField()
+    sending_started_at = models.DateTimeField(null=True)
+    lease_until = models.DateTimeField(null=True)
+    claim = models.UUIDField(null=True)
+    sent_at = models.DateTimeField(null=True)
+    last_error = models.CharField(max_length=64, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["notification", "device"], name="uniq_push_delivery")]
+        indexes = [
+            models.Index(fields=["state", "deliver_after", "next_attempt_at"]),
+            models.Index(fields=["state", "lease_until"]),
+        ]
+
+    def __str__(self):
+        return f"{self.notification_id}/{self.device_id}"
