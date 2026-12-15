@@ -1,18 +1,21 @@
+import fcntl
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import connection, connections, transaction
+from django.db import OperationalError, connection, connections, transaction
+from django.utils import timezone
 
 from events.factories import VideoAssetFactory
 from events.media import audit
 from events.models import Event, VideoAsset
 from events.services.eligibility import change_asset
-from events.tasks import normalise_upload
+from events.tasks import fail_stale_uploads, normalise_upload
 from events.tests.test_staff_apis import fake_ffmpeg
 from events.tests.test_transcoding import encode, needs_ffmpeg
 from events.v1.transcoding import probe_duration
@@ -121,3 +124,82 @@ def test_superseded_upload_discards_only_its_poster(media_storage, supplied):
     asset.refresh_from_db()
     assert asset.status == "FAILED"
     assert [path.read_bytes() for path in posters.iterdir()] == ([b"original"] if supplied else [])
+
+
+def age_upload(asset, settings):
+    """Put a delivery past the sweep deadline without slowing down the test."""
+    stale = timezone.now() - timedelta(seconds=settings.VIDEO_TRANSCODE_TIMEOUT_SECONDS, hours=2)
+    VideoAsset.objects.filter(pk=asset.pk).update(modified=stale)
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("mock_mp4_layout")
+@pytest.mark.parametrize("committed", [True, False])
+def test_retry_recovers_after_settlement_error(media_storage, committed):
+    """A lost database response may occur before or after commit. Keep only the published poster."""
+    asset = VideoAssetFactory(video_file=SimpleUploadedFile("source.mp4", b"video"))
+    assert normalise_upload.acks_late and normalise_upload.reject_on_worker_lost
+
+    def settle(pk, **kwargs):
+        if publish.call_count == 1:
+            if committed:
+                change_asset(pk, **kwargs)
+            raise OperationalError("database restarted")
+        return change_asset(pk, **kwargs)
+
+    with (
+        patch("events.media.ffmpeg", fake_ffmpeg(60)),
+        patch("events.media.change_asset", side_effect=settle) as publish,
+    ):
+        result = normalise_upload.apply(args=[asset.pk])
+    asset.refresh_from_db()
+    assert result.successful() and publish.call_count == (1 if committed else 2)
+    assert asset.status == "READY" and asset.playable_on_mobile
+    assert list((media_storage / "thumbnail").iterdir()) == [Path(asset.thumbnail.path)]
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("media_storage")
+def test_exhausted_upload_retries_are_swept(settings):
+    """A persistent database outage stops retrying and the next healthy sweep settles the timeout."""
+    asset = VideoAssetFactory(video_file=SimpleUploadedFile("source.mp4", b"video"))
+    with patch("events.tasks.ingest_source", side_effect=OperationalError("database unavailable")) as ingest:
+        assert normalise_upload.apply(args=[asset.pk]).failed()
+    assert ingest.call_count == 4
+    assert fail_stale_uploads() == 0
+    age_upload(asset, settings)
+    assert settings.CELERY_BEAT_SCHEDULE["fail-stale-uploads"]["task"] == fail_stale_uploads.name
+    assert fail_stale_uploads() == 1
+    asset.refresh_from_db()
+    assert asset.status == "FAILED" and not asset.playable_on_mobile
+    assert fail_stale_uploads() == 0
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("media_storage")
+def test_live_upload_survives_redelivery_and_sweep(settings):
+    """Only a worker holding the file lock may process a live source."""
+    asset = VideoAssetFactory(video_file=SimpleUploadedFile("source.mp4", b"video"))
+    age_upload(asset, settings)
+    with open(asset.video_file.path, "rb") as worker, patch("events.tasks.ingest_source") as ingest:
+        fcntl.flock(worker, fcntl.LOCK_EX)
+        normalise_upload(asset.pk)
+        ingest.assert_not_called()
+        assert fail_stale_uploads() == 0
+    assert fail_stale_uploads() == 1
+
+
+@pytest.mark.django_db
+def test_sweep_rechecks_stale_snapshot(settings):
+    """An import that settled after the scan keeps its new processing window."""
+    asset = VideoAssetFactory(status="PROCESSING")
+    age_upload(asset, settings)
+
+    def resume(pk, **kwargs):
+        change_asset(pk, video_file="new.mp4")
+        return change_asset(pk, **kwargs)
+
+    with patch("events.tasks.change_asset", side_effect=resume):
+        assert fail_stale_uploads() == 0
+    asset.refresh_from_db()
+    assert asset.status == "PROCESSING" and asset.video_file.name == "new.mp4"

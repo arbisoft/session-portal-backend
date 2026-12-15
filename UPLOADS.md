@@ -4,6 +4,8 @@ Staff upload large videos (default limit 20 GiB) in small chunks. Progress is st
 
 The older single-request upload is the same `POST /api/v1/events/videoassets/` with a `multipart/form-data` body. It returns a `PROCESSING` asset. The media worker settles it as `READY` or `FAILED` after commit. Only READY assets can be attached. A JSON body on that endpoint creates a resumable session instead.
 
+Admin uploads, multipart uploads and completed Drive downloads share the `media` queue. The worker acknowledges after processing, requests redelivery on worker loss and retries database or storage exceptions up to three times with backoff. A source file lock prevents concurrent conversions. Every hour, Celery beat schedules `fail_stale_uploads` to mark unclaimed `PROCESSING` assets as `FAILED` after `VIDEO_TRANSCODE_TIMEOUT_SECONDS` plus one hour since the last modification (six hours by default). Monitor queue age because this window includes time waiting for a worker.
+
 ## Protocol
 
 An application-managed offset protocol modelled on [tus](https://tus.io/protocols/resumable-upload) (`Upload-Offset`, `application/offset+octet-stream`, `Upload-Checksum`). It is **not** a conforming tus server: it has no `HEAD`/`OPTIONS` discovery and uses JSON responses. The stack has no object storage (files live on a shared media volume) and requests pass through the Next.js backend-for-frontend (BFF) proxy, so a small, explicit protocol was chosen over adding a tus dependency.

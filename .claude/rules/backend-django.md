@@ -63,10 +63,10 @@ paths:
 
 ## Celery Tasks
 
-- Queue admin and multipart uploads on `media` after commit. Drive import, resumable finalization and cleanup also use Celery. Recheck the source and status before settlement so redelivery cannot overwrite a newer asset.
+- Queue admin uploads, multipart uploads and downloaded Drive files on `media` after commit. Drive download, resumable finalization and cleanup also use Celery. Recheck the source and status before settlement so redelivery cannot overwrite a newer asset.
 - Dispatch from inside a transaction with `transaction.on_commit(partial(task.delay, ...))` so the worker never sees uncommitted rows (precedent: `events/v1/uploads.py`).
 - Retry transient failures declaratively with `autoretry_for=(...)`, `retry_backoff=True`, `retry_backoff_max`, `max_retries` (precedent: `finalize_upload_session`); do not hand-roll retry loops.
 - Guard state transitions with `select_for_update()` inside `transaction.atomic()`; use `nowait=True` for request paths and `skip_locked=True` for sweepers (precedent: `events/v1/uploads.py`).
-- Unbounded external work (an hours-long ffmpeg conversion, downloads) must not run inside a transaction or under a row lock: claim it outside the database (precedent: `_finalization_claim`, an `flock` on the partial file), then take a plain `select_for_update()`, re-check the state and record the result in a short transaction (`_settle_finalization`). Bounded I/O under the lock is fine where the lock is the serialization point (`append_chunk`).
+- Unbounded external work (an hours-long ffmpeg conversion, downloads) must not run inside a transaction or under a row lock: claim it outside the database (precedent: `conversion_claim`, an `flock` on the source or partial file), then take a plain `select_for_update()`, re-check the state and record the result in a short transaction (`_settle_finalization`). Bounded I/O under the lock is fine where the lock is the serialization point (`append_chunk`).
 - Use `logging`, not `print()`.
 - Pass IDs to tasks, not model instances.

@@ -2,19 +2,22 @@ import logging
 import os
 import re
 import tempfile
+from datetime import timedelta
 from functools import partial
 from urllib.parse import urlparse
 
 import requests
 from celery import shared_task
 
+from django.conf import settings
 from django.core.files import File
-from django.db import transaction
+from django.db import DatabaseError, transaction
+from django.utils import timezone
 
 from events.media import TranscodeError, ingest_source
 from events.models import VideoAsset
 from events.services.eligibility import change_asset
-from events.v1.uploads import cleanup_sessions, finalize_session
+from events.v1.uploads import cleanup_sessions, conversion_claim, finalize_session, release_idle_connection
 
 logger = logging.getLogger("asp_api")
 
@@ -144,12 +147,42 @@ def normalise_asset(pk):
             logger.warning("Backfill certification failed or superseded asset=%s", pk)
 
 
-@shared_task
-def normalise_upload(pk):
-    """Convert a committed upload outside row locks and ignore settled deliveries."""
+@shared_task(
+    acks_late=True,
+    reject_on_worker_lost=True,
+    autoretry_for=(DatabaseError, OSError),
+    retry_backoff=30,
+    retry_backoff_max=300,
+    max_retries=3,
+)
+def normalise_upload(pk: int) -> None:
+    """Convert a committed upload outside row locks and ignore live or settled deliveries."""
     asset = VideoAsset.objects.filter(pk=pk, status="PROCESSING").first()
-    if asset and asset.video_file:
+    if not asset or not asset.video_file:
+        return
+    with conversion_claim(asset.video_file.path) as claimed:
+        if not claimed:
+            return
+        release_idle_connection()
         try:
             ingest_source(asset, asset.video_file.path)
         except TranscodeError:
             logger.warning("Upload normalization failed or superseded asset=%s", pk)
+
+
+@shared_task
+def fail_stale_uploads() -> int:
+    """Settle lost deliveries and exhausted retries after the conversion timeout plus an hour of grace."""
+    cutoff = timezone.now() - timedelta(seconds=settings.VIDEO_TRANSCODE_TIMEOUT_SECONDS, hours=1)
+    stale = VideoAsset.objects.filter(status="PROCESSING", modified__lte=cutoff)
+    failed = 0
+    for asset in stale.iterator():
+        expected = {"status": "PROCESSING", "media_version": asset.media_version, "modified": asset.modified}
+        try:
+            with conversion_claim(asset.video_file.path if asset.video_file else None) as claimed:
+                if claimed and change_asset(asset.pk, expected=expected, status="FAILED"):
+                    logger.warning("Stale upload failed asset=%s", asset.pk)
+                    failed += 1
+        except OSError:
+            logger.exception("Could not check upload claim asset=%s", asset.pk)
+    return failed

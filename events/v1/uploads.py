@@ -532,21 +532,19 @@ def _discard_failed_asset(asset: VideoAsset) -> None:
 
 
 @contextmanager
-def _finalization_claim(session_id: UUID) -> Iterator[bool]:
-    """
-    Claim the right to convert a session's file while the block runs; yields False when another worker holds it.
+def conversion_claim(path: Path | str | None) -> Iterator[bool]:
+    """Share a nonblocking file lock between conversion workers and timeout sweeps.
 
-    A conversion lasts hours, far too long for a transaction or a row lock: an idle-in-transaction timeout or a
-    connection pooler would kill it, and the stale-finalization sweep would be blind to it meanwhile. An exclusive
-    ``flock`` on the partial file keeps two workers (a redelivered task, the sweep's re-queue) from writing the same
-    output instead, and lets the sweep tell a live conversion from a dead one. The kernel drops it when the process
-    dies, so a crashed worker never blocks the retry. Without a partial file there is nothing to convert and the
-    claim is granted.
+    Process exit releases the lock even on worker loss. A missing source has no live conversion to protect,
+    so the caller can still settle an incomplete upload or resume from an already promoted file.
     """
+    if not path:
+        yield True
+        return
     with ExitStack() as stack:
         claimed = True
         try:
-            handle = stack.enter_context(open(part_path(session_id), "r+b"))
+            handle = stack.enter_context(open(path, "rb"))
         except FileNotFoundError:
             pass
         else:
@@ -557,7 +555,7 @@ def _finalization_claim(session_id: UUID) -> Iterator[bool]:
         yield claimed
 
 
-def _release_idle_connection() -> None:
+def release_idle_connection() -> None:
     """ Close the DB connection before a conversion that lasts hours; Django reconnects on the next query """
     if not connection.in_atomic_block:
         connection.close()
@@ -637,7 +635,7 @@ def finalize_session(session_id: UUID) -> Optional[UploadSession]:
     """
     Verify, convert and register a fully uploaded file. Idempotent and safe under concurrent or repeated calls.
 
-    Three steps, with no transaction open while the file is verified and converted (see ``_finalization_claim``):
+    Three steps, with no transaction open while the file is verified and converted (see ``conversion_claim``):
     read the session, convert under the file claim, then settle the outcome in one short transaction. Once the claim
     is granted the idle DB connection is closed, so it cannot time out during the conversion. The asset row is
     created in the settling transaction together with the session update, so a crash before the commit rolls the row
@@ -648,10 +646,10 @@ def finalize_session(session_id: UUID) -> Optional[UploadSession]:
     if session is None or session.status != UploadSession.UploadStatus.FINALIZING:
         return session
 
-    with _finalization_claim(session.id) as claimed:
+    with conversion_claim(part_path(session.id)) as claimed:
         if not claimed:
             return None
-        _release_idle_connection()
+        release_idle_connection()
         failure = _prepare_video(session)
         fields = {}
         if not failure:
@@ -702,7 +700,7 @@ def _fail_stuck_finalizations(now) -> int:
             if session is None:
                 continue
             try:
-                with _finalization_claim(session_id) as claimed:
+                with conversion_claim(part_path(session_id)) as claimed:
                     if not claimed:
                         continue
                     _fail_session(session, FINALIZE_TIMEOUT_ERROR)

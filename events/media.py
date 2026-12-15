@@ -11,7 +11,7 @@ import ffmpeg
 
 from django.conf import settings
 from django.core.files import File
-from django.db import transaction
+from django.db import DatabaseError, transaction
 
 from events.models import MediaAudit, VideoAsset
 from events.services.eligibility import change_asset
@@ -164,6 +164,14 @@ def discard(asset, path):
         logger.exception("convert_videoassets_discard_failed asset=%s", asset.pk)
 
 
+def discard_unpublished(asset: VideoAsset, source: Path, output: Path, original_poster: str | None) -> None:
+    """Remove only files created by this attempt, preserving the source for redelivery."""
+    if asset.thumbnail and not original_poster:
+        discard(asset, Path(asset.thumbnail.path))
+    if output != source:
+        discard(asset, output)
+
+
 def ready_fields(asset, path, details, duration, *, backfill=False):
     """Prepare metadata outside the settlement transaction."""
     if not certified(details, duration):
@@ -211,12 +219,12 @@ def ingest_source(asset, path, *, backfill=False):
         updated = change_asset(asset.pk, expected=expected, **changes)
         if not updated:
             raise TranscodeError("Asset changed during conversion")
-    except TranscodeError:
-        if asset.thumbnail and not original_poster:
-            discard(asset, Path(asset.thumbnail.path))
-        if output != source:
-            discard(asset, output)
-        if not backfill:
+    except (TranscodeError, DatabaseError, OSError) as error:
+        # A lost commit response can mean the new files are already published.
+        if isinstance(error, DatabaseError) and not VideoAsset.objects.filter(pk=asset.pk, **expected).exists():
+            raise
+        discard_unpublished(asset, source, output, original_poster)
+        if isinstance(error, TranscodeError) and not backfill:
             change_asset(asset.pk, expected=expected, status="FAILED")
         raise
     if output != source and not VideoAsset.objects.filter(video_file=original).exists():
