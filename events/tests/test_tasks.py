@@ -6,7 +6,7 @@ import responses
 
 from events.factories import VideoAssetFactory
 from events.models import VideoAsset
-from events.tasks import _download_google_drive_file, _get_file_id, download_google_drive_video
+from events.tasks import _download_google_drive_file, _get_file_id, download_google_drive_video, normalise_upload
 
 
 @pytest.mark.django_db
@@ -84,3 +84,19 @@ class TestGoogleDriveDownloadTasks:
 
         assert result is False
         assert video_asset.status == VideoAsset.VideoStatus.FAILED
+
+    @responses.activate
+    def test_drive_queues_media_after_commit(self, media_storage, django_capture_on_commit_callbacks):
+        """The default worker stores bytes and leaves all probing and conversion to the media queue."""
+        asset = VideoAssetFactory(status="PROCESSING")
+        data = b"video bytes" * 100
+        responses.add(responses.GET, "https://drive.google.com/uc?id=test&export=download", body=data)
+        with patch.object(normalise_upload, "apply_async") as dispatch, patch("events.tasks.ingest_source") as ingest:
+            with django_capture_on_commit_callbacks(execute=True):
+                assert download_google_drive_video(asset.pk, "https://drive.google.com/file/d/test")
+                asset.refresh_from_db()
+                assert asset.status == "PROCESSING" and not asset.playable_on_mobile
+                assert (media_storage / "video_file" / asset.video_file.name).read_bytes() == data
+                dispatch.assert_not_called()
+            ingest.assert_not_called()
+            dispatch.assert_called_once_with(args=[asset.pk], queue="media")

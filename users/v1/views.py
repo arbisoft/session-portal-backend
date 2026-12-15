@@ -4,16 +4,19 @@ from rest_framework.generics import ListAPIView, RetrieveAPIView
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
 from django.contrib.auth.base_user import AbstractBaseUser
+from django.contrib.auth.models import update_last_login
 from django.db.models import Q
 
 from arbisoft_sessions_portal.services.google.google_user_info import GoogleUserInfoService
+from users.errors import MobileError
+from users.identity import resolve_google
 from users.permissions import IsStaffPermission
+from users.tokens import MobileJWTAuthentication
 from users.v1.serializers import CurrentUserSerializer, EmailLoginSerializer, LoginUserSerializer, UserSearchSerializer
 
 user_model = get_user_model()
@@ -23,6 +26,7 @@ class LoginUserView(APIView):
     """ View for logging in the user """
 
     permission_classes = []
+    authentication_classes = []
 
     @extend_schema(
         request=LoginUserSerializer,
@@ -99,16 +103,15 @@ class LoginUserView(APIView):
         if user_info.get("hd") not in ["arbisoft.com", "edly.io"] and settings.ALLOW_ONLY_INTERNAL_USERS:
             raise ValidationError("Not arbisoft user.")
 
-        user = user_model.objects.filter(email=user_info['email']).first()
-        if not user:
-            user = user_model.objects.create_user(
-                username=f"{user_info['email']}_{user_info['id']}",
-                email=user_info['email'],
-                first_name=user_info['given_name'],
-                last_name=user_info['family_name']
-            )
+        if not user_info.get('id') or not user_info.get('email') or user_info.get('verified_email') is False:
+            raise ValidationError("Google Authentication failed")
+        try:
+            user = resolve_google({**user_info, 'sub': user_info['id']}, legacy_web=True)
+        except MobileError as exc:
+            return Response(["Google Authentication failed"], status=exc.status_code)
 
         refresh = RefreshToken.for_user(user)
+        update_last_login(None, user)
 
         return Response({
             'refresh': str(refresh),
@@ -127,6 +130,7 @@ class LoginWithEmailView(APIView):
     """ View for logging in the user with email """
 
     permission_classes = []
+    authentication_classes = []
 
     @extend_schema(
         request=EmailLoginSerializer,
@@ -160,7 +164,8 @@ class LoginWithEmailView(APIView):
                                 "example": "Doe"
                             },
                             "avatar": {
-                                "type": ["string", "null"],
+                                "type": "string",
+                                "nullable": True,
                                 "format": "uri",
                                 "example": None,
                                 "description": "User avatar URL, can be null"
@@ -207,6 +212,7 @@ class LoginWithEmailView(APIView):
             raise ValidationError("Invalid email or password")
 
         refresh = RefreshToken.for_user(user)
+        update_last_login(None, user)
         return Response({
             'refresh': str(refresh),
             'access': str(refresh.access_token),
@@ -231,9 +237,13 @@ class UserSearchView(ListAPIView):
         q = self.request.query_params.get('q', '').strip()
         if not q:
             return user_model.objects.none()
-        return user_model.objects.filter(
-            Q(first_name__icontains=q) | Q(last_name__icontains=q) | Q(email__icontains=q)
-        ).order_by('first_name')[:20]
+        return (
+            user_model.objects.filter(
+                Q(first_name__icontains=q) | Q(last_name__icontains=q) | Q(email__icontains=q)
+            )
+            .only("id", "first_name", "last_name", "email")
+            .order_by("first_name")[:20]
+        )
 
 
 class CurrentUserView(RetrieveAPIView):
@@ -242,7 +252,8 @@ class CurrentUserView(RetrieveAPIView):
     Session auth is excluded because the endpoint is a pure Bearer-token validity probe.
     """
 
-    authentication_classes = [JWTAuthentication]
+    authentication_classes = [MobileJWTAuthentication]
+    http_method_names = ['get']
     permission_classes = [IsAuthenticated]
     serializer_class = CurrentUserSerializer
 

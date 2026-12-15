@@ -2,6 +2,7 @@ import importlib
 from unittest.mock import patch
 
 import arbisoft_sessions_portal
+from arbisoft_sessions_portal.privacy import before_breadcrumb, before_send
 from arbisoft_sessions_portal.sentry import init_sentry
 
 
@@ -23,6 +24,10 @@ def test_init_sentry_uses_settings_values(settings):
         init_sentry()
     mock_init.assert_called_once_with(
         dsn="https://key@example.invalid/1",
+        send_default_pii=False,
+        before_send=before_send,
+        before_send_transaction=before_send,
+        before_breadcrumb=before_breadcrumb,
         environment="production",
         traces_sample_rate=0.25,
         profile_session_sample_rate=0.5,

@@ -35,7 +35,9 @@ from django.db.models import F, QuerySet, Sum
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
+from events.media import inspect_or_fail, ready_fields
 from events.models import UploadSession, VideoAsset
+from events.services.eligibility import change_asset
 from events.v1.transcoding import TranscodeError, make_web_playable, partial_output_path
 
 logger = logging.getLogger("asp_api")
@@ -530,23 +532,23 @@ def _discard_failed_asset(asset: VideoAsset) -> None:
 
 
 @contextmanager
-def _finalization_claim(session_id: UUID) -> Iterator[bool]:
-    """
-    Claim the right to convert a session's file while the block runs; yields False when another worker holds it.
+def conversion_claim(path: Path | str | None, *, allow_unreadable: bool = False) -> Iterator[bool]:
+    """Share a nonblocking file lock between conversion workers and timeout sweeps.
 
-    A conversion lasts hours, far too long for a transaction or a row lock: an idle-in-transaction timeout or a
-    connection pooler would kill it, and the stale-finalization sweep would be blind to it meanwhile. An exclusive
-    ``flock`` on the partial file keeps two workers (a redelivered task, the sweep's re-queue) from writing the same
-    output instead, and lets the sweep tell a live conversion from a dead one. The kernel drops it when the process
-    dies, so a crashed worker never blocks the retry. Without a partial file there is nothing to convert and the
-    claim is granted.
+    Process exit releases the lock even on worker loss. A missing source has no live conversion to protect,
+    so the caller can still settle an incomplete upload or resume from an already promoted file.
+    Only the stale asset sweep may settle other open failures after the retry window.
     """
+    if not path:
+        yield True
+        return
     with ExitStack() as stack:
         claimed = True
         try:
-            handle = stack.enter_context(open(part_path(session_id), "r+b"))
-        except FileNotFoundError:
-            pass
+            handle = stack.enter_context(open(path, "rb"))
+        except OSError as error:
+            if not allow_unreadable and not isinstance(error, FileNotFoundError):
+                raise
         else:
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -555,7 +557,7 @@ def _finalization_claim(session_id: UUID) -> Iterator[bool]:
         yield claimed
 
 
-def _release_idle_connection() -> None:
+def release_idle_connection() -> None:
     """ Close the DB connection before a conversion that lasts hours; Django reconnects on the next query """
     if not connection.in_atomic_block:
         connection.close()
@@ -587,24 +589,27 @@ def _prepare_video(session: UploadSession) -> str:
     return ""
 
 
-def _create_asset(session: UploadSession, storage_name: str) -> VideoAsset:
-    """ Create the asset for a converted file: READY once a duration was found, otherwise FAILED """
-    return VideoAsset.create_with_status(os.path.splitext(session.filename)[0][:255], storage_name)
+def _inspect_promoted(session: UploadSession) -> dict:
+    """Decode the promoted file and extract its poster before locking the session."""
+    asset = VideoAsset(video_file=final_storage_name(session))
+    path = Path(asset.video_file.path)
+    details = inspect_or_fail(path, decode=True)
+    return ready_fields(asset, path, details, details.get("duration"))
 
 
-def _register_asset(session: UploadSession) -> str:
-    """ Create the asset for the converted file and complete the session. Returns an error code or "" """
-    asset = _create_asset(session, final_storage_name(session))
-    if asset.status != VideoAsset.VideoStatus.READY:
-        _discard_failed_asset(asset)
-        return PROCESSING_FAILED_ERROR
-    session.video_asset = asset
+def _register_asset(session: UploadSession, fields: dict) -> None:
+    """Create the certified asset and complete the upload in one transaction."""
+    asset = VideoAsset.objects.create(
+        title=os.path.splitext(session.filename)[0][:255],
+        video_file=final_storage_name(session),
+        status=VideoAsset.VideoStatus.PROCESSING,
+    )
+    session.video_asset = change_asset(asset.pk, **fields)
     session.status = UploadSession.UploadStatus.COMPLETED
     session.save(update_fields=["video_asset", "status", "modified"])
-    return ""
 
 
-def _settle_finalization(session_id: UUID, failure: str) -> Optional[UploadSession]:
+def _settle_finalization(session_id: UUID, failure: str, fields: dict) -> Optional[UploadSession]:
     """
     Record the outcome of a conversion in one short transaction, after checking the session still waits for it.
 
@@ -613,16 +618,18 @@ def _settle_finalization(session_id: UUID, failure: str) -> Optional[UploadSessi
     """
     with transaction.atomic():
         session = UploadSession.objects.select_for_update().filter(pk=session_id).first()
-        if session is None:
-            return None
-        if session.status != UploadSession.UploadStatus.FINALIZING:
-            if session.status != UploadSession.UploadStatus.COMPLETED:
+        if session is None or session.status != UploadSession.UploadStatus.FINALIZING:
+            if fields.get("thumbnail"):
+                transaction.on_commit(partial(_remove_thumbnail, fields["thumbnail"]))
+            if session and session.status != UploadSession.UploadStatus.COMPLETED:
                 transaction.on_commit(partial(_remove_promoted_file, session))
             return session
 
-        failure = failure or _register_asset(session)
         if failure:
+            transaction.on_commit(partial(_remove_promoted_file, session))
             _fail_session(session, failure)
+        else:
+            _register_asset(session, fields)
     return session
 
 
@@ -630,7 +637,7 @@ def finalize_session(session_id: UUID) -> Optional[UploadSession]:
     """
     Verify, convert and register a fully uploaded file. Idempotent and safe under concurrent or repeated calls.
 
-    Three steps, with no transaction open while the file is verified and converted (see ``_finalization_claim``):
+    Three steps, with no transaction open while the file is verified and converted (see ``conversion_claim``):
     read the session, convert under the file claim, then settle the outcome in one short transaction. Once the claim
     is granted the idle DB connection is closed, so it cannot time out during the conversion. The asset row is
     created in the settling transaction together with the session update, so a crash before the commit rolls the row
@@ -641,12 +648,18 @@ def finalize_session(session_id: UUID) -> Optional[UploadSession]:
     if session is None or session.status != UploadSession.UploadStatus.FINALIZING:
         return session
 
-    with _finalization_claim(session.id) as claimed:
+    with conversion_claim(part_path(session.id)) as claimed:
         if not claimed:
             return None
-        _release_idle_connection()
+        release_idle_connection()
         failure = _prepare_video(session)
-        settled = _settle_finalization(session.id, failure)
+        fields = {}
+        if not failure:
+            try:
+                fields = _inspect_promoted(session)
+            except TranscodeError:
+                failure = PROCESSING_FAILED_ERROR
+        settled = _settle_finalization(session.id, failure, fields)
 
     if settled is not None:
         logger.info("upload_session_finalized session=%s result=%s", settled.id, settled.status)
@@ -689,7 +702,7 @@ def _fail_stuck_finalizations(now) -> int:
             if session is None:
                 continue
             try:
-                with _finalization_claim(session_id) as claimed:
+                with conversion_claim(part_path(session_id)) as claimed:
                     if not claimed:
                         continue
                     _fail_session(session, FINALIZE_TIMEOUT_ERROR)

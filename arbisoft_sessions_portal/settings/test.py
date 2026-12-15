@@ -1,4 +1,7 @@
 import os
+
+from cryptography.fernet import Fernet
+
 from .base import *
 
 DATABASES = {
@@ -14,6 +17,10 @@ DATABASES = {
 
 
 DEBUG = False
+SECURE_PROXY_SSL_HEADER = None
+SECURE_HSTS_SECONDS = 0
+SESSION_COOKIE_SECURE = False
+CSRF_COOKIE_SECURE = False
 
 SENTRY_DSN = None
 
@@ -25,6 +32,7 @@ CELERY_RESULT_BACKEND = 'cache+memory://'
 
 CACHES = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}}
 
+
 class DisableMigrations:
     def __contains__(self, item):
         return True
@@ -32,5 +40,10 @@ class DisableMigrations:
     def __getitem__(self, item):
         return None
 
-MIGRATION_MODULES = DisableMigrations()
+
+if os.environ.get("TEST_USE_MIGRATIONS") != "1":
+    MIGRATION_MODULES = DisableMigrations()
+
 SECRET_KEY = 'test_secret_key_not_for_production'
+MOBILE_REPLAY_KEY = Fernet.generate_key()
+MEDIA_GRANT_KEYS = {'test': Fernet.generate_key().decode()}

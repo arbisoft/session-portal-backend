@@ -14,6 +14,7 @@ import os
 from datetime import timedelta
 from pathlib import Path
 
+from celery.schedules import crontab
 from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -29,7 +30,7 @@ load_dotenv()
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY")
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.getenv("DJANGO_DEBUG", False)
+DEBUG = os.getenv("DJANGO_DEBUG", "false").lower() in ("1", "true", "yes")
 
 ALLOWED_HOSTS = []
 
@@ -69,6 +70,7 @@ INSTALLED_APPS = [
     'rest_framework',
     'django_filters',
     'drf_spectacular',
+    'rest_framework_simplejwt.token_blacklist',
     'users',
     'events'
 ]
@@ -120,7 +122,7 @@ WSGI_APPLICATION = 'arbisoft_sessions_portal.wsgi.application'
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.postgresql",
-        'NAME': 'asp',
+        'NAME': os.getenv('DB_NAME', 'asp'),
         'USER': '',
         'PASSWORD': '',
         'HOST': 'localhost',
@@ -211,13 +213,46 @@ CACHES = {
     }
 }
 
-CELERY_BROKER_URL = "redis://redis:6379/0"
-CELERY_RESULT_BACKEND = 'redis://redis:6379/0'
+CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "redis://redis:6379/0")
+CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", CELERY_BROKER_URL)
+CELERY_TASK_ROUTES = {
+    # Redis polls the lowest numbered priority bucket first.
+    'events.tasks.normalise_upload': {'queue': 'media', 'priority': 0},
+    'events.tasks.generate_renditions': {'queue': 'media', 'priority': 9},
+    'events.tasks.generate_thumbnails': {'queue': 'media', 'priority': 0},
+    'events.tasks.generate_hls': {'queue': 'media', 'priority': 9},
+    'users.tasks.publish_notifications': {'queue': 'push'},
+    'users.tasks.repair_candidates': {'queue': 'push'},
+    'users.tasks.deliver_notifications': {'queue': 'push'},
+    'users.push.revoke.send_revoke': {'queue': 'push'},
+}
 CELERY_BEAT_SCHEDULE = {
+    'reconcile-licences': {'task': 'events.tasks.reconcile_licences', 'schedule': 600},
+    'reconcile-all-licences': {
+        'task': 'events.tasks.reconcile_licences', 'args': (True,), 'schedule': crontab(hour=2, minute=0),
+    },
+    'prune-transfer-claims': {'task': 'events.tasks.prune_transfer_claims', 'schedule': 86400},
+    'prune-download-attempts': {'task': 'events.tasks.prune_download_attempts', 'schedule': 86400},
+    'recover-media-work': {'task': 'events.tasks.recover_media_work', 'schedule': 3600},
+    'fail-stale-uploads': {
+        'task': 'events.tasks.fail_stale_uploads',
+        'schedule': 60 * 60,
+    },
     'cleanup-upload-sessions': {
         'task': 'events.tasks.cleanup_upload_sessions',
         'schedule': 60 * 60,
     },
+    'directory-nightly': {'task': 'users.tasks.sync_directory', 'schedule': crontab(hour=2, minute=0)},
+    'directory-age': {'task': 'users.tasks.monitor_directory', 'schedule': 900},
+    'prune-hls': {'task': 'events.tasks.prune_hls', 'schedule': 3600},
+    'prune-progress-receipts': {'task': 'events.tasks.prune_progress_receipts', 'schedule': 86400},
+    'beat-heartbeat': {'task': 'users.tasks.beat_heartbeat', 'schedule': 60},
+    'expire-stale-sessions': {'task': 'users.tasks.expire_stale_sessions', 'schedule': 86400},
+    'flushexpiredtokens': {'task': 'users.tasks.prune_credentials', 'schedule': 86400},
+    'prune-engagement': {'task': 'users.tasks.prune_engagement', 'schedule': 86400},
+    'publish_notifications': {'task': 'users.tasks.publish_notifications', 'schedule': 60},
+    'repair_candidates': {'task': 'users.tasks.repair_candidates', 'schedule': 600},
+    'deliver_notifications': {'task': 'users.tasks.deliver_notifications', 'schedule': 60},
 }
 
 LOGGING = {
@@ -295,3 +330,89 @@ try:
     from .local import *
 except Exception:
     pass
+
+
+def csv_setting(key, default=''):
+    return tuple(value.strip() for value in os.getenv(key, default).split(',') if value.strip())
+
+
+APPEND_SLASH = False
+REVIEW_ENVIRONMENT = os.getenv('REVIEW_ENVIRONMENT') == '1'
+PROGRESS_COLLECTION_ENABLED = not REVIEW_ENVIRONMENT and os.getenv("PROGRESS_COLLECTION_ENABLED") == "1"
+PUSH_DELIVERY_ENABLED = not REVIEW_ENVIRONMENT and os.getenv('PUSH_DELIVERY_ENABLED') == '1'
+if REVIEW_ENVIRONMENT:
+    SENTRY_ENVIRONMENT = 'review'
+    DEBUG = False
+
+# The HTTPS deployments supply DJANGO_ALLOWED_HOSTS to their local.py override.
+if not DEBUG and os.getenv("DJANGO_ALLOWED_HOSTS"):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SECURE_HSTS_SECONDS = 300
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+
+PUBLIC_API_ORIGIN = os.getenv('PUBLIC_API_ORIGIN', 'https://review-sessions.arbisoft.dev' if REVIEW_ENVIRONMENT
+                              else 'https://sessions.arbisoft.com').rstrip('/')
+MOBILE_JWT_ISSUER = PUBLIC_API_ORIGIN
+# Grant objects implement receiver CORS without cookies, including real preflight requests.
+CORS_URLS_REGEX = r"^/(?!api/v1/(?:events/videoasset/[^/]+/(?:stream|captions|thumbnail|hls)|me/downloads/[^/]+/file)/).*"
+GOOGLE_OAUTH_CLIENT_IDS = csv_setting('GOOGLE_OAUTH_CLIENT_IDS')
+ALLOWED_GOOGLE_HD = csv_setting('ALLOWED_GOOGLE_HD', 'arbisoft.com,edly.io')
+VPN_CIDRS = csv_setting('VPN_CIDRS')
+EVENT_WRITES_FROZEN = os.getenv('EVENT_WRITES_FROZEN') == '1'
+MEDIA_SERVE_MODE = os.getenv('MEDIA_SERVE_MODE', 'django')
+MEDIA_GRANT_KEYS = dict(item.split(':', 1) for item in csv_setting('MEDIA_GRANT_KEYS'))
+MOBILE_REPLAY_KEY = os.getenv('MOBILE_REPLAY_KEY')
+REATTEST_INTERVAL = timedelta(days=7)
+REST_FRAMEWORK['DEFAULT_THROTTLE_RATES'].update(
+    auth_login='10/min', auth_refresh='30/min', reviewer_login='5/min', offline_logout='10/min', playback='60/min',
+    licence='60/hour', downloads='120/min',
+)
+REST_FRAMEWORK['EXCEPTION_HANDLER'] = 'users.errors.api_error'
+TRUSTED_PROXY_IPS = csv_setting('TRUSTED_PROXY_IPS')
+REST_FRAMEWORK['DEFAULT_AUTHENTICATION_CLASSES'] = ['users.tokens.WebJWTAuthentication']
+MIDDLEWARE.insert(0, 'users.config.mobile_policy')
+# A rendition batch can decode the source and encode and verify two outputs.
+CELERY_BROKER_TRANSPORT_OPTIONS = {"visibility_timeout": 5 * VIDEO_TRANSCODE_TIMEOUT_SECONDS + 3600}
+MIDDLEWARE.insert(0, 'events.middleware.download_errors')
+DIRECTORY_ENABLED = not REVIEW_ENVIRONMENT and os.getenv("DIRECTORY_ENABLED") == "1"
+DIRECTORY_ADMIN = os.getenv("DIRECTORY_ADMIN")
+DIRECTORY_CUSTOMER = os.getenv("DIRECTORY_CUSTOMER", "")
+DIRECTORY_CREDENTIALS_FILE = os.getenv("DIRECTORY_CREDENTIALS_FILE")
+DIRECTORY_MIN_POPULATION = int(os.getenv("DIRECTORY_MIN_POPULATION") or "0")
+DIRECTORY_MAX_DISABLE = int(os.getenv("DIRECTORY_MAX_DISABLE", "5"))
+PROTECTED_MEDIA = REVIEW_ENVIRONMENT or os.getenv('PROTECTED_MEDIA') == '1'
+DEFAULT_EXCEPTION_REPORTER_FILTER = 'arbisoft_sessions_portal.privacy.PrivateReporterFilter'
+DEFAULT_EXCEPTION_REPORTER = 'arbisoft_sessions_portal.privacy.PrivateReporter'
+LOGGING.setdefault('filters', {})['safe'] = {'()': 'arbisoft_sessions_portal.privacy.SafeLog'}
+for handler in LOGGING.get('handlers', {}).values():
+    handler.setdefault('filters', []).insert(0, 'safe')
+
+SPECTACULAR_SETTINGS = {
+    'POSTPROCESSING_HOOKS': [
+        'drf_spectacular.hooks.postprocess_schema_enums',
+        'users.v1.schema.mobile_contract',
+    ],
+    'APPEND_COMPONENTS': {'securitySchemes': {
+        'downloadGrant': {'type': 'apiKey', 'in': 'query', 'name': 'dt'},
+    }},
+    'ENUM_NAME_OVERRIDES': {
+        'VideoStatus': 'events.models.VideoAsset.VideoStatus',
+        'UploadStatus': 'events.models.UploadSession.UploadStatus',
+        'EventStatus': 'events.models.Event.EventStatus',
+    }
+}
+
+if PUSH_DELIVERY_ENABLED and not os.getenv('ORIGIN_ID'):
+    raise ValueError('ORIGIN_ID is required when push delivery is enabled')
+ORIGIN_ID = 'review' if REVIEW_ENVIRONMENT else os.getenv('ORIGIN_ID', 'staff-staging')
+if ORIGIN_ID not in (('review',) if REVIEW_ENVIRONMENT else ('staff-prod', 'staff-staging')):
+    raise ValueError('Invalid mobile push origin')
+# HTTP client access logs include the full APNs device URL.
+LOGGING['loggers']['httpx'] = {'level': 'WARNING', 'propagate': False, 'handlers': []}
+LOGGING['loggers']['httpcore'] = {'level': 'WARNING', 'propagate': False, 'handlers': []}
+APNS_TOPIC = os.getenv('APNS_TOPIC', 'com.arbisoft.sessions')
+APNS_TEAM_ID = '' if REVIEW_ENVIRONMENT else os.getenv('APNS_TEAM_ID', '')
+APNS_KEY_ID = '' if REVIEW_ENVIRONMENT else os.getenv('APNS_KEY_ID', '')
+APNS_KEY_FILE = '' if REVIEW_ENVIRONMENT else os.getenv('APNS_KEY_FILE', '')
+FCM_SERVICE_ACCOUNT_FILE = '' if REVIEW_ENVIRONMENT else os.getenv('FCM_SERVICE_ACCOUNT_FILE', '')

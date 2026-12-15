@@ -6,6 +6,7 @@ from django.core.files.uploadedfile import UploadedFile
 from django.forms import TextInput
 
 from events.models import Event, EventPresenter, VideoAsset
+from events.services.captions import srt_to_vtt
 
 User = get_user_model()
 
@@ -33,6 +34,11 @@ class VideoAssetForm(forms.ModelForm):
         max_bytes = settings.CAPTIONS_MAX_FILE_BYTES
         if isinstance(captions_file, UploadedFile) and captions_file.size > max_bytes:
             raise ValidationError(f"Captions file is too large. The maximum size is {max_bytes / BYTES_PER_MIB:g} MiB.")
+        if isinstance(captions_file, UploadedFile) and captions_file.name.lower().endswith(".srt"):
+            try:
+                srt_to_vtt(captions_file)
+            finally:
+                captions_file.seek(0)
         return captions_file
 
     def clean(self):
@@ -67,11 +73,8 @@ class EventAdminForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         current_event = self.instance
 
-        # Disable slug field if the instance is new
-        if current_event and current_event.pk:
-            self.fields['slug'].disabled = False
-        else:
-            self.fields['slug'].disabled = True
+        self.fields["slug"].disabled = True
+        self.fields["slug"].required = False
 
         # Populate videoasset queryset based on the current event
         # If the event is new, show all video assets without an event

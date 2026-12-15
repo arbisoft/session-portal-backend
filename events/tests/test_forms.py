@@ -120,7 +120,8 @@ class TestVideoAssetFormCaptions:
     @pytest.mark.parametrize('name', ['talk.vtt', 'talk.srt', 'TALK.VTT'])
     def test_supported_captions_are_accepted(self, name):
         """ A .vtt or .srt file within the size cap passes """
-        form = self.form_with_captions(SimpleUploadedFile(name, b'WEBVTT'))
+        data = b'1\n00:00:00,000 --> 00:00:01,000\nCue' if name.endswith('.srt') else b'WEBVTT'
+        form = self.form_with_captions(SimpleUploadedFile(name, data))
 
         assert form.is_valid(), form.errors
 

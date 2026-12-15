@@ -106,6 +106,8 @@ class TestLoginWithEmailAPI:
         assert response.status_code == status.HTTP_200_OK
         assert "refresh" in response.data
         assert "access" in response.data
+        user.refresh_from_db()
+        assert user.last_login
         assert response.data["user_info"]["first_name"] == user.first_name
         assert response.data["user_info"]["last_name"] == user.last_name
 
@@ -153,6 +155,8 @@ class TestCurrentUserAPI:
             "full_name": "Test User",
             "email": user.email,
             "is_staff": False,
+            "avatar": None,
+            "unread_notifications": 0,
         }
 
     def test_full_name_falls_back_to_email(self, api_client):

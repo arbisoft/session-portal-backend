@@ -36,12 +36,12 @@ pytest events/tests/test_apis.py::TestClassName::test_name  # single test
 - Use the `factory_boy` factories in `events/factories.py` and `users/factories.py`, not raw `Model.objects.create` or JSON fixtures.
 - Existing fixtures in `events/tests/conftest.py`: `staff_client`, `user_client`, `media_storage`. Reuse them.
 - Tests that upload files must use `media_storage` so files land in a tmp dir, not `MEDIA_ROOT`.
-- The `Event` slug signal is disconnected for every test (autouse), so factories must set `slug` explicitly.
+- Event factories exercise real claim allocation. Their legacy `slug` argument supplies the title. Read back `event.slug` when titles may collide.
 - Do not call real Google APIs or Celery brokers. Mock the HTTP layer (`responses` is installed) and use the `memory://` broker from test settings.
 - ffmpeg-dependent paths: patch the probe/thumbnail step unless the test is specifically about it.
 - The autouse `stub_video_conversion` fixture (`events/tests/conftest.py`) replaces `events.v1.uploads.make_web_playable` with a file copy, so upload tests can send placeholder bytes. Exercise the real conversion by calling `events.v1.transcoding.make_web_playable` directly, as `test_transcoding.py` does.
 
 ## Migrations
 
-- The test DB is built from `models.py` with migrations disabled, so tests prove nothing about migration files. Verification is governed by the `django-migration-standards` skill.
+- Default tests build tables from models. CI also runs `TEST_USE_MIGRATIONS=1 pytest events/tests/test_migration_roundtrip.py` against a separate populated PostgreSQL test database.
 - Anything that depends on a Postgres extension or a data migration needs setup in `conftest.py` to be exercised.

@@ -1,3 +1,5 @@
+# pylint: disable=protected-access
+
 import errno
 import shutil
 import subprocess
@@ -230,6 +232,13 @@ def encode(path, *args, size='320x240'):
     return path
 
 
+def encode_mobile_mp4(path, size):
+    """Give rendition and HLS workers the same certified input format."""
+    return encode(
+        path, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", size=size,
+    )
+
+
 def codecs(path):
     """ Codec names, pixel format and container of a file, as a browser would meet them """
     info = ffmpeg.probe(str(path))
@@ -248,7 +257,7 @@ class TestRealConversion:
 
     FORMATS = {
         'avi_mpeg4': ('clip.avi', ['-c:v', 'mpeg4', '-c:a', 'libmp3lame']),
-        'webm_vp8': ('clip.webm', ['-c:v', 'libvpx', '-c:a', 'libvorbis']),
+        'webm_vp8': ('clip.webm', ['-c:v', 'libvpx', '-c:a', 'libopus']),
         'mov_prores': ('clip.mov', ['-c:v', 'prores_ks', '-pix_fmt', 'yuv422p10le', '-c:a', 'pcm_s16le']),
         'mov_h264': ('clip.mov', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac']),
         'mp4_h264_mp3': ('clip.mp4', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'libmp3lame']),
@@ -374,8 +383,9 @@ class TestConvertVideoAssetsCommand:
     """ Backfill for videos stored before uploads were converted """
 
     @pytest.fixture(autouse=True)
-    def storage(self, media_storage):  # pylint: disable=unused-argument
+    def storage(self, media_storage, django_capture_on_commit_callbacks):  # pylint: disable=unused-argument
         """ Keep stored videos in a temporary directory """
+        self.callbacks = django_capture_on_commit_callbacks  # pylint: disable=attribute-defined-outside-init
 
     @staticmethod
     def stored_asset(media_storage, filename, *args):
@@ -384,14 +394,15 @@ class TestConvertVideoAssetsCommand:
         folder.mkdir(parents=True, exist_ok=True)
         encode(folder / filename, *args)
         asset = VideoAsset.objects.create(title='Old', status=VideoAsset.VideoStatus.READY)
-        VideoAsset.objects.filter(pk=asset.pk).update(video_file=filename)
+        VideoAsset._base_manager.filter(pk=asset.pk).update(video_file=filename)
         return VideoAsset.objects.get(pk=asset.pk)
 
     def test_an_old_avi_becomes_a_playable_mp4(self, media_storage):
         """ The asset points at the new file and the original is removed """
         asset = self.stored_asset(media_storage, 'old.avi', '-c:v', 'mpeg4', '-c:a', 'libmp3lame')
 
-        call_command('convert_videoassets', stdout=StringIO())
+        with self.callbacks(execute=True):
+            call_command('convert_videoassets', stdout=StringIO())
 
         asset.refresh_from_db()
         assert asset.video_file.name == 'old.mp4'
@@ -402,29 +413,32 @@ class TestConvertVideoAssetsCommand:
     def test_conversion_repairs_an_unprobed_asset(self, media_storage):
         """ An asset whose original could not be probed gets its duration and becomes READY, so it can be published """
         asset = self.stored_asset(media_storage, 'old.avi', '-c:v', 'mpeg4', '-c:a', 'libmp3lame')
-        VideoAsset.objects.filter(pk=asset.pk).update(status=VideoAsset.VideoStatus.FAILED, duration=0)
+        VideoAsset._base_manager.filter(pk=asset.pk).update(status=VideoAsset.VideoStatus.FAILED, duration=0)
 
-        call_command('convert_videoassets', stdout=StringIO())
+        with self.callbacks(execute=True):
+            call_command('convert_videoassets', stdout=StringIO())
 
         asset.refresh_from_db()
         assert asset.status == VideoAsset.VideoStatus.READY
         assert asset.duration in (1, 2)
 
-    def test_conversion_keeps_other_statuses_and_views(self, media_storage):
-        """ Only FAILED becomes READY; a PROCESSING asset stays so, and the views counted meanwhile are kept """
+    def test_conversion_publishes_and_keeps_views(self, media_storage):
+        """ Successful normalization makes a processing asset READY and keeps views """
         asset = self.stored_asset(media_storage, 'old.avi', '-c:v', 'mpeg4', '-c:a', 'libmp3lame')
-        VideoAsset.objects.filter(pk=asset.pk).update(status=VideoAsset.VideoStatus.PROCESSING, view_count=7)
+        VideoAsset._base_manager.filter(pk=asset.pk).update(status=VideoAsset.VideoStatus.PROCESSING, view_count=7)
 
-        call_command('convert_videoassets', stdout=StringIO())
+        with self.callbacks(execute=True):
+            call_command('convert_videoassets', stdout=StringIO())
 
         asset.refresh_from_db()
-        assert asset.status == VideoAsset.VideoStatus.PROCESSING
+        assert asset.status == VideoAsset.VideoStatus.READY
         assert asset.view_count == 7
         assert asset.duration in (1, 2)
 
     def test_a_playable_mp4_is_left_alone(self, media_storage):
         """ Nothing is rewritten when the file already plays everywhere """
-        asset = self.stored_asset(media_storage, 'fine.mp4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac')
+        asset = self.stored_asset(media_storage, 'fine.mp4', '-movflags', '+faststart',
+                                  '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac')
         before = (media_storage / 'video_file' / 'fine.mp4').read_bytes()
 
         output = StringIO()
@@ -455,7 +469,8 @@ class TestConvertVideoAssetsCommand:
         folder = media_storage / 'video_file'
         before = (folder / 'talk.mp4').read_bytes()
 
-        call_command('convert_videoassets', converted.pk, stdout=StringIO())
+        with self.callbacks(execute=True):
+            call_command('convert_videoassets', converted.pk, stdout=StringIO())
 
         converted.refresh_from_db()
         unrelated.refresh_from_db()
@@ -482,7 +497,7 @@ class TestConvertVideoAssetsCommand:
                 names_when_removed.append(VideoAsset.objects.get(pk=asset.pk).video_file.name)
             return real_unlink(path, *args, **kwargs)
 
-        with patch.object(Path, 'unlink', record_unlink):
+        with patch.object(Path, 'unlink', record_unlink), self.callbacks(execute=True):
             call_command('convert_videoassets', stdout=StringIO())
 
         asset.refresh_from_db()
@@ -523,8 +538,9 @@ class TestBackfillSurvivesOsErrors:
     """ One asset the host cannot process must not stop the others or hide the summary """
 
     @pytest.fixture(autouse=True)
-    def storage(self, media_storage):  # pylint: disable=unused-argument
+    def storage(self, media_storage, django_capture_on_commit_callbacks):  # pylint: disable=unused-argument
         """ Keep stored videos in a temporary directory """
+        self.callbacks = django_capture_on_commit_callbacks  # pylint: disable=attribute-defined-outside-init
 
     def test_missing_ffmpeg_fails_each_asset_and_finishes(self, media_storage):
         """ Every asset is counted as failed and left alone, and the run reaches its summary """
@@ -533,7 +549,7 @@ class TestBackfillSurvivesOsErrors:
         for filename in ('a.avi', 'b.mp4'):
             (folder / filename).write_bytes(b'original')
             asset = VideoAsset.objects.create(title=filename, status=VideoAsset.VideoStatus.READY)
-            VideoAsset.objects.filter(pk=asset.pk).update(video_file=filename)
+            VideoAsset._base_manager.filter(pk=asset.pk).update(video_file=filename)
 
         output = StringIO()
         with patch.object(transcoding.ffmpeg, 'probe', side_effect=FileNotFoundError('ffprobe')):
@@ -549,14 +565,18 @@ class TestConvertAssetChangedMidway:
     """ An asset edited or deleted while its video converts keeps the original and loses the new file """
 
     @pytest.fixture(autouse=True)
-    def storage(self, media_storage):  # pylint: disable=unused-argument
+    def storage(self, django_capture_on_commit_callbacks, monkeypatch):
         """ Keep stored videos in a temporary directory """
+        self.callbacks = django_capture_on_commit_callbacks  # pylint: disable=attribute-defined-outside-init
+        monkeypatch.setattr('events.media.inspect_or_fail', lambda *args, **kwargs: {
+            'compatible': False, 'readable': True, 'duration': 2,
+        })
 
     @staticmethod
     def change_row(pk, how):
         """ Repoint the asset at another file or delete it, as a concurrent edit would """
         if how == 'repointed':
-            VideoAsset.objects.filter(pk=pk).update(video_file='other.mp4')
+            VideoAsset._base_manager.filter(pk=pk).update(video_file='other.mp4')
         else:
             VideoAsset.objects.filter(pk=pk).delete()
 
@@ -568,15 +588,15 @@ class TestConvertAssetChangedMidway:
         source = folder / 'old.avi'
         source.write_bytes(b'original')
         asset = VideoAsset.objects.create(title='Old', status=VideoAsset.VideoStatus.READY)
-        VideoAsset.objects.filter(pk=asset.pk).update(video_file='old.avi')
+        VideoAsset._base_manager.filter(pk=asset.pk).update(video_file='old.avi')
         converted = folder / 'old.mp4'
 
-        def convert_and_change(_source, destination):
+        def convert_and_change(_source, destination, **_kwargs):
             destination.write_bytes(b'converted')
             self.change_row(asset.pk, how)
 
         output = StringIO()
-        with patch('events.management.commands.convert_videoassets.make_web_playable', convert_and_change):
+        with patch('events.media.make_web_playable', convert_and_change):
             call_command('convert_videoassets', stdout=output)
 
         assert '0 converted, 0 already playable, 1 failed' in output.getvalue()
@@ -595,11 +615,11 @@ class TestConvertAssetChangedMidway:
         source = folder / 'old.avi'
         source.write_bytes(b'original')
         asset = VideoAsset.objects.create(title='Old', status=VideoAsset.VideoStatus.READY)
-        VideoAsset.objects.filter(pk=asset.pk).update(video_file='old.avi')
+        VideoAsset._base_manager.filter(pk=asset.pk).update(video_file='old.avi')
         converted = folder / 'old.mp4'
         real_unlink = Path.unlink
 
-        def convert_and_change(_source, destination):
+        def convert_and_change(_source, destination, **_kwargs):
             destination.write_bytes(b'converted')
             self.change_row(asset.pk, 'repointed')
 
@@ -609,12 +629,12 @@ class TestConvertAssetChangedMidway:
             return real_unlink(path, *args, **kwargs)
 
         output = StringIO()
-        with patch('events.management.commands.convert_videoassets.make_web_playable', convert_and_change), \
+        with patch('events.media.make_web_playable', convert_and_change), \
                 patch.object(Path, 'unlink', unlink_denied), caplog.at_level('ERROR', logger='asp_api'):
             call_command('convert_videoassets', stdout=output)
 
         assert '0 converted, 0 already playable, 1 failed' in output.getvalue()
         assert 'changed during conversion' in output.getvalue()
-        assert f'convert_videoassets_discard_failed asset={asset.pk} file={converted.name}' in caplog.text
+        assert f'convert_videoassets_discard_failed asset={asset.pk}' in caplog.text
         assert source.read_bytes() == b'original'
         assert VideoAsset.objects.get(pk=asset.pk).video_file.name == 'other.mp4'

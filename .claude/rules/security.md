@@ -17,12 +17,12 @@ paths:
 
 - Validate all user input through DRF serializers or `django_filters` — do not trust raw `request.data` or `request.query_params`.
 - No raw SQL with string interpolation. Use the ORM or parameterized queries; no unvalidated user input reaching `.extra()` or `.raw()`.
-- Uploads: `VideoAsset.video_file` is extension-validated; any new upload field needs its own validator and a size/type consideration, because `VideoAsset.save()` hands the file to ffmpeg.
+- Validate extension, size and content before processing an upload. Media workers invoke ffmpeg outside request transactions.
 - Google Drive links accepted by the admin import (`events.tasks.download_google_drive_video`) are user-supplied URLs — keep the download scoped to Drive and never pass user input to a shell.
 
 ## Authentication & Permissions
 
-- Auth is JWT (simplejwt) plus session auth, and `IsAuthenticated` is the global default. A new view must not weaken this; `permission_classes = []` is for login views only.
+- Web JWT authentication and `IsAuthenticated` are the defaults. Shared endpoints must enforce device-bound mobile authentication. Body proof and grant endpoints require their own verification.
 - Staff-only endpoints use `IsStaffPermission` from `users/permissions.py` — no ad-hoc `request.user.is_staff` checks in view bodies.
 - Google login must keep rejecting accounts whose `hd` is outside `arbisoft.com` / `edly.io` while `ALLOW_ONLY_INTERNAL_USERS` is true.
 - Login responses expose `is_staff` for the client only; never trust a client-supplied role.

@@ -1,16 +1,19 @@
 from django.contrib import admin
-from django.db import models
+from django.db import models, transaction
 from django.db.models.functions import Coalesce
 from django.forms import Textarea, TextInput
 
 from events.forms import EventAdminForm, EventPresenterForm, VideoAssetForm
-from events.models import Event, EventPresenter, Playlist, Tag, UploadSession, VideoAsset
+from events.models import Event, EventPresenter, Playlist, PublicationCandidate, Tag, UploadSession, VideoAsset
+from events.services.eligibility import change_asset, publication_targets
 from events.tasks import download_google_drive_video
+from users.push.publication import send_test
 
 
 class VideoAssetAdmin(admin.ModelAdmin):
     """ Custom Admin for VideoAsset model """
     form = VideoAssetForm
+    readonly_fields = ("captions_source",)
     list_display = ('title', 'event', 'status', 'duration_hh_mm_ss', 'file_size_mb', 'created')
     search_fields = ('title',)
     autocomplete_fields = ('event',)
@@ -19,13 +22,12 @@ class VideoAssetAdmin(admin.ModelAdmin):
     }
 
     def save_model(self, request, obj, form, change):
-        super().save_model(request, obj, form, change)
-
-        google_drive_link = form.cleaned_data.get("google_drive_link")
-        if google_drive_link:
-            download_google_drive_video.delay(obj.id, google_drive_link)
+        link = form.cleaned_data.get("google_drive_link")
+        if link:
             obj.status = VideoAsset.VideoStatus.PROCESSING
-            obj.save(update_fields=["status"])
+        super().save_model(request, obj, form, change)
+        if link:
+            transaction.on_commit(lambda: download_google_drive_video.delay(obj.pk, link))
 
 
 class UploadSessionAdmin(admin.ModelAdmin):
@@ -55,6 +57,14 @@ class EventPresenterInline(admin.StackedInline):
 
 class EventAdmin(admin.ModelAdmin):
     """ Custom Admin for Event model """
+    actions = ["send_test_notification"]
+
+    @admin.action(description="Send test notification to me")
+    def send_test_notification(self, request, queryset):
+        """Only the requesting staff user receives test alerts."""
+        count = sum(send_test(request.user, event) for event in queryset)
+        self.message_user(request, f"Created {count} personal test notifications.")
+
     form = EventAdminForm
     list_display = ('title', 'event_time', 'get_view_count', 'get_presenters', 'status')
     search_fields = ('title', 'description')
@@ -71,7 +81,7 @@ class EventAdmin(admin.ModelAdmin):
     fieldsets = (
         (None, {
             'fields': ('creator', 'title', 'slug', 'description', 'event_time',
-                       'event_type', 'status', 'is_featured',
+                       'event_type', 'status', 'is_featured', 'review_only',
                        'tags', 'playlists', 'videoasset',)
         }),
     )
@@ -100,16 +110,25 @@ class EventAdmin(admin.ModelAdmin):
     get_presenters.short_description = "Presenters"
 
     def save_model(self, request, obj, form, change):
+        form.first_publication = not change or not Event.objects.select_for_update().get(pk=obj.pk).first_eligible_at
         super().save_model(request, obj, form, change)
 
-        # Handle assignment here after Event has a valid PK
-        videoasset = form.cleaned_data.get("videoasset")
-        if videoasset:
-            # Unlink any previous link first
-            VideoAsset.objects.filter(event=obj).exclude(id=videoasset.id).update(event=None)
+    def save_related(self, request, form, formsets, change):
+        """Freeze first publication after the admin has saved taxonomy and presenter inlines."""
+        super().save_related(request, form, formsets, change)
+        obj = form.instance
+        if "videoasset" in form.cleaned_data:
+            self.assign_asset(obj, form.cleaned_data["videoasset"])
+        if form.first_publication:
+            PublicationCandidate.objects.filter(event=obj, processed_at=None).update(targets=publication_targets(obj))
 
-            videoasset.event = obj
-            videoasset.save(update_fields=["event"])
+    @staticmethod
+    def assign_asset(obj, videoasset):
+        """A status-only changelist edit carries no asset field and must preserve attachments."""
+        for previous in obj.videos.exclude(pk=getattr(videoasset, "pk", None)):
+            change_asset(previous.pk, event_id=None)
+        if videoasset:
+            change_asset(videoasset.pk, event_id=obj.pk)
 
 
 admin.site.register(Event, EventAdmin)

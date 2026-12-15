@@ -21,6 +21,8 @@ from events.v1 import uploads
 from events.v1.transcoding import TranscodeError, partial_output_path
 from events.v1.uploads import cleanup_sessions, finalize_session, part_path
 
+pytestmark = pytest.mark.usefixtures("mock_mp4_layout")
+
 
 @pytest.mark.django_db
 class TestUploadCleanup:
@@ -345,11 +347,20 @@ class TestFinalizationFileCleanup:
     def test_discarded_files_are_removed_after_commit(
         self, staff_client, session_for, media_storage, django_capture_on_commit_callbacks
     ):
-        """ The asset row goes at once, its video and thumbnail only once the transaction has committed """
+        """ A lost race after inspection removes the promoted file and generated thumbnail only at commit """
         session = self.finished_session(staff_client, session_for, make_video(500))
         video = media_storage / 'video_file' / f'{session.id}.mp4'
 
-        with patch('events.models.ffmpeg', fake_ffmpeg(0)), django_capture_on_commit_callbacks() as callbacks:
+        prepare = uploads.ready_fields
+
+        def fail_after_thumbnail(*args):
+            fields = prepare(*args)
+            UploadSession.objects.filter(pk=session.pk).update(status=UploadSession.UploadStatus.FAILED)
+            return fields
+
+        with patch('events.media.ffmpeg', fake_ffmpeg(90)), \
+                patch.object(uploads, 'ready_fields', fail_after_thumbnail), \
+                django_capture_on_commit_callbacks() as callbacks:
             result = finalize_session(session.id)
 
         thumbnails = list((media_storage / 'thumbnail').glob('*'))
@@ -370,7 +381,7 @@ class TestFinalizationFileCleanup:
         session = self.finished_session(staff_client, session_for, make_video(500))
 
         with django_capture_on_commit_callbacks(execute=True) as callbacks:
-            with patch('events.models.ffmpeg', fake_ffmpeg(0)), pytest.raises(RuntimeError):
+            with patch('events.media.ffmpeg', fake_ffmpeg(0)), pytest.raises(RuntimeError):
                 with transaction.atomic():
                     finalize_session(session.id)
                     raise RuntimeError('rollback')
@@ -426,7 +437,7 @@ class TestFinalizationFileCleanup:
     @staticmethod
     def finalize_with_probe(session):
         """ Finalize with the ffmpeg probe stubbed to a 90 second video """
-        with patch('events.models.ffmpeg', fake_ffmpeg(90)):
+        with patch('events.media.ffmpeg', fake_ffmpeg(90)):
             return finalize_session(session.id)
 
     def test_part_and_destination_are_reconverted(self, staff_client, session_for, media_storage):
@@ -590,7 +601,7 @@ class TestFinalizationHoldsNoTransaction:
             convert(source, destination)
 
         with patch('events.v1.uploads.make_web_playable', observe_conversion):
-            with patch('events.models.ffmpeg', fake_ffmpeg(90)):
+            with patch('events.media.ffmpeg', fake_ffmpeg(90)):
                 result = finalize_session(session.id)
 
         assert seen == {'in_transaction': False, 'row_lock_free': True}
@@ -608,7 +619,7 @@ class TestFinalizationHoldsNoTransaction:
             convert(source, destination)
 
         with patch('events.v1.uploads.make_web_playable', observe_connection):
-            with patch('events.models.ffmpeg', fake_ffmpeg(90)):
+            with patch('events.media.ffmpeg', fake_ffmpeg(90)):
                 result = finalize_session(session.id)
 
         assert seen == {'connection_closed': True}

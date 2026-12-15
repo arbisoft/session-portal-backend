@@ -22,9 +22,10 @@ User = get_user_model()
 @pytest.mark.django_db
 class TestEventFilters:
     """ Test cases for event filters """
+
     def _create_event_with_video(self, **kwargs):
         event = EventFactory(**kwargs)
-        VideoAssetFactory(event=event)
+        VideoAssetFactory(event=event, video_file='talk.mp4')
         return event
 
     def test_events_search_filter_by_title(self, user_client):

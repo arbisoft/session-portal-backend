@@ -123,6 +123,11 @@ def _build_response(request, file_obj: BinaryIO, name: str) -> HttpResponse:
     size, mtime = stat.st_size, int(stat.st_mtime)
     etag = f'"{stat.st_mtime_ns:x}-{size:x}"'
 
+    match = request.headers.get('If-Match')
+    if match is not None and match.strip() != '*' and etag not in [tag.strip() for tag in match.split(',')]:
+        file_obj.close()
+        return HttpResponse(status=412)
+
     try:
         byte_range = _parse_range(request.headers.get('Range', ''), size)
     except ValueError:
@@ -135,6 +140,8 @@ def _build_response(request, file_obj: BinaryIO, name: str) -> HttpResponse:
         byte_range = None
 
     start, end = byte_range or (0, size - 1)
+    if byte_range:
+        end = min(end, start + 8 * 1024 * 1024 - 1)
     length = end - start + 1
 
     response = StreamingHttpResponse(

@@ -23,6 +23,8 @@ from events.v1.uploads import CHUNK_CONTENT_TYPE, part_path
 CLIENT_KEY = 'abcdefgh12345'
 JSON_CONTENT_TYPE = 'application/json; charset=utf-8'
 
+pytestmark = pytest.mark.usefixtures("mock_mp4_layout")
+
 
 def multipart_upload(client):
     """ Upload a small video in a single multipart request """
@@ -138,12 +140,11 @@ class TestUploadEntryPoints:
     @pytest.mark.usefixtures('media_storage')
     def test_multipart_post_still_creates_asset(self, staff_client):
         """ The single-request upload keeps working next to the resumable flow """
-        with patch('events.models.ffmpeg', fake_ffmpeg(duration=60)):
-            response = multipart_upload(staff_client)
+        response = multipart_upload(staff_client)
 
         assert response.status_code == status.HTTP_201_CREATED
-        assert response.data['status'] == VideoAsset.VideoStatus.READY
-        assert VideoAsset.objects.get(pk=response.data['id']).duration == 60
+        assert response.data['status'] == VideoAsset.VideoStatus.PROCESSING
+        assert VideoAsset.objects.get(pk=response.data['id']).duration == 0
         assert not UploadSession.objects.exists()
 
     def test_json_content_type_with_charset(self, staff_client):
@@ -166,7 +167,7 @@ class TestUploadEntryPoints:
     def test_throttle_applies_to_json_only(self, staff_client):
         """ Multipart uploads never consume the session-creation quota that JSON requests are held to """
         with patch.object(ScopedRateThrottle, 'THROTTLE_RATES', {'upload_create': '1/min'}):
-            with patch('events.models.ffmpeg', fake_ffmpeg(duration=60)):
+            with patch('events.media.ffmpeg', fake_ffmpeg(duration=60)):
                 multipart = [multipart_upload(staff_client).status_code for _ in range(3)]
             session_creates = [start_upload(staff_client, make_video(100)).status_code for _ in range(2)]
 

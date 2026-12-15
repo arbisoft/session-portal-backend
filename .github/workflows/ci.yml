@@ -51,6 +51,26 @@ jobs:
         TOXENV: ${{ matrix.toxenv }}
       run: tox
 
+    - name: Require nginx for protected media integration tests
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y nginx
+        nginx -v
+
     - name: Run Tests
       run: |
         pytest --cov --cov-report=term
+
+    - name: Validate API schema and migrations
+      env:
+        DJANGO_SETTINGS_MODULE: arbisoft_sessions_portal.settings.test
+        TEST_USE_MIGRATIONS: "1"
+      run: |
+        python manage.py makemigrations --check --dry-run
+        pytest -q events/tests/test_migration_roundtrip.py users/tests/test_inbox_migration.py
+        python manage.py migrate --noinput
+        python manage.py spectacular --validate --fail-on-warn --file schema.yaml
+    - uses: actions/upload-artifact@v4
+      with:
+        name: schema
+        path: schema.yaml

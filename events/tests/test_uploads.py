@@ -1,3 +1,5 @@
+# pylint: disable=protected-access
+
 import base64
 import errno
 import hashlib
@@ -36,6 +38,8 @@ from events.v1.uploads import (
 
 KIB = 1024
 UPLOADING = UploadSession.UploadStatus.UPLOADING
+
+pytestmark = pytest.mark.usefixtures("mock_mp4_layout")
 
 
 def make_video(size):
@@ -665,7 +669,7 @@ class TestRemoveCompletedUpload:
         """ A session whose bytes were all uploaded and whose file was finalized into an asset """
         session = session_for(data)
         upload_in_chunks(staff_client, session.id, data, 128)
-        with patch('events.models.ffmpeg', fake_ffmpeg(90)):
+        with patch('events.media.ffmpeg', fake_ffmpeg(90)):
             finalize_session(session.id)
         session.refresh_from_db()
         return session
@@ -697,7 +701,7 @@ class TestRemoveCompletedUpload:
         thumbnail = Path(asset.thumbnail.path)
         legacy = media_storage / 'video_file' / f'{session.id}.avi'
         (media_storage / 'video_file' / f'{session.id}.mp4').rename(legacy)
-        VideoAsset.objects.filter(pk=asset.pk).update(video_file=legacy.name)
+        VideoAsset._base_manager.filter(pk=asset.pk).update(video_file=legacy.name)
         assert legacy.exists()
         assert thumbnail.exists()
 
@@ -722,7 +726,7 @@ class TestRemoveCompletedUpload:
     def test_a_video_used_by_an_event_cannot_be_removed(self, staff_client, session_for, media_storage):
         """ Once published, the asset belongs to the event and the upload endpoint must not delete it """
         session = self.completed_session(staff_client, session_for, make_video(500))
-        VideoAsset.objects.filter(pk=session.video_asset_id).update(event=EventFactory())
+        VideoAsset._base_manager.filter(pk=session.video_asset_id).update(event=EventFactory())
 
         response = staff_client.delete(reverse('upload-session-detail', args=[session.id]))
 
@@ -754,7 +758,7 @@ class TestUploadFinalization:
         data = make_video(1000)
         session = self.finished_session(staff_client, session_for, data)
 
-        with patch('events.models.ffmpeg', fake_ffmpeg(90)):
+        with patch('events.media.ffmpeg', fake_ffmpeg(90)):
             result = finalize_session(session.id)
 
         assert result.status == UploadSession.UploadStatus.COMPLETED
@@ -767,7 +771,7 @@ class TestUploadFinalization:
     def test_status_endpoint_exposes_video_asset(self, staff_client, session_for):
         """ The client learns the asset id from the completed session """
         session = self.finished_session(staff_client, session_for, make_video(500))
-        with patch('events.models.ffmpeg', fake_ffmpeg(90)):
+        with patch('events.media.ffmpeg', fake_ffmpeg(90)):
             finalize_session(session.id)
 
         response = staff_client.get(reverse('upload-session-detail', args=[session.id]))
@@ -779,7 +783,7 @@ class TestUploadFinalization:
         """ Running finalization again creates no second asset """
         session = self.finished_session(staff_client, session_for, make_video(500))
 
-        with patch('events.models.ffmpeg', fake_ffmpeg(90)):
+        with patch('events.media.ffmpeg', fake_ffmpeg(90)):
             finalize_session(session.id)
             finalize_session(session.id)
 
@@ -793,7 +797,7 @@ class TestUploadFinalization:
         destination.parent.mkdir(parents=True, exist_ok=True)
         part_path(session.id).rename(destination)
 
-        with patch('events.models.ffmpeg', fake_ffmpeg(90)):
+        with patch('events.media.ffmpeg', fake_ffmpeg(90)):
             result = finalize_session(session.id)
 
         assert result.status == UploadSession.UploadStatus.COMPLETED
@@ -843,7 +847,7 @@ class TestUploadFinalization:
             staff_client, session_for, data, checksum_sha256=hashlib.sha256(data).hexdigest().upper()
         )
 
-        with patch('events.models.ffmpeg', fake_ffmpeg(90)):
+        with patch('events.media.ffmpeg', fake_ffmpeg(90)):
             result = finalize_session(session.id)
 
         assert result.status == UploadSession.UploadStatus.COMPLETED
@@ -854,7 +858,7 @@ class TestUploadFinalization:
         """ When ffmpeg finds no duration the session fails and neither the asset row nor its files are kept """
         session = self.finished_session(staff_client, session_for, make_video(500))
 
-        with patch('events.models.ffmpeg', fake_ffmpeg(0)), django_capture_on_commit_callbacks(execute=True):
+        with patch('events.media.ffmpeg', fake_ffmpeg(0)), django_capture_on_commit_callbacks(execute=True):
             result = finalize_session(session.id)
 
         assert result.status == UploadSession.UploadStatus.FAILED
@@ -881,7 +885,7 @@ class TestUploadFinalization:
         """ The registered task drives the same code path """
         session = self.finished_session(staff_client, session_for, make_video(500))
 
-        with patch('events.models.ffmpeg', fake_ffmpeg(90)):
+        with patch('events.media.ffmpeg', fake_ffmpeg(90)):
             outcome = finalize_upload_session.apply(args=[str(session.id)]).get()
 
         assert outcome == UploadSession.UploadStatus.COMPLETED
@@ -899,7 +903,7 @@ class TestUploadFinalization:
     def test_finalize_endpoint_leaves_completed_alone(self, staff_client, session_for):
         """ Repeating the call after completion queues nothing """
         session = self.finished_session(staff_client, session_for, make_video(500))
-        with patch('events.models.ffmpeg', fake_ffmpeg(90)):
+        with patch('events.media.ffmpeg', fake_ffmpeg(90)):
             finalize_session(session.id)
 
         with patch('events.v1.uploads.current_app.send_task') as send_task:
