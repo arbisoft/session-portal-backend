@@ -508,6 +508,7 @@ error_log /dev/null;
 events {{}}
 http {{
     access_log off;
+    max_ranges 1;
     server {{
         listen 127.0.0.1:{unused_tcp_port};
         location / {{
@@ -519,6 +520,11 @@ http {{
         location /_protected/media_cors/videos/ {{
             internal;
             alias {tmp_path}/video_file/;
+            add_header Cache-Control "private, no-store" always;
+        }}
+        location /_protected/media_cors/renditions/ {{
+            internal;
+            alias {tmp_path}/renditions/;
             add_header Cache-Control "private, no-store" always;
         }}
         location /_protected/media_cors/captions/ {{
@@ -555,32 +561,47 @@ def unused_tcp_port():
 
 @pytest.mark.skipif(not shutil.which("nginx"), reason="Requires nginx on PATH")
 @pytest.mark.django_db(transaction=True)
-def test_proxy_range_and_switch(library, proxy, settings):
+def test_proxy_range_and_switch(library, proxy, settings, monkeypatch, tmp_path):
     """Changing serving layer forces 412 in either direction, with no media or retry on duplicates."""
     settings.MEDIA_SERVE_MODE = "xaccel"
     data = issue(library).json()
-    for remote, content in [(data["url"], CONTENT), (data["captions"][0]["url"], VTT)]:
-        url = remote.replace(settings.PUBLIC_API_ORIGIN, proxy)
-        first = requests.get(cellular(url), timeout=5)
-        assert first.status_code == 200 and first.content == content
-        assert first.headers["Content-Disposition"] == "attachment"
-        headers = {"Range": "bytes=4-", "If-Match": first.headers["ETag"]}
-        fresh = cellular(url, 4)
+    _, asset, reservation = library
+    storage = FileSystemStorage(location=tmp_path / "renditions")
+    monkeypatch.setattr(MediaRendition.file.field, "storage", storage)
+    copy = CONTENT[::-1]
+    storage.save("proxy.mp4", ContentFile(copy))
+    rendition = asset.renditions.get()
+    rendition.pk = None
+    rendition.label, rendition.file, rendition.sha256 = "540p", "proxy.mp4", hashlib.sha256(copy).hexdigest()
+    rendition.save()
+    reservation.update(rendition_id=rendition.pk, transfer_id=str(uuid.uuid4()))
+    encoded = issue(library).json()
+    for remote, content in [(data["url"], CONTENT), (data["captions"][0]["url"], VTT), (encoded["url"], copy)]:
+        check_proxy_object(remote.replace(settings.PUBLIC_API_ORIGIN, proxy), content, settings)
 
-        fetch = partial(requests.get, fresh, headers=headers, timeout=5)
 
-        replies = sorted(race(fetch, fetch), key=lambda response: response.status_code)
-        assert replies[0].status_code == 206 and replies[0].content == content[4:]
-        assert replies[1].status_code == 409 and not replies[1].content
-        for mode in ("django", "xaccel"):
-            settings.MEDIA_SERVE_MODE = mode
-            mismatch = requests.get(cellular(url, 4), headers=headers, timeout=5)
-            assert (
-                mismatch.status_code == 412
-                and len(mismatch.content) <= 4096
-                and content[4:] not in mismatch.content
-            )
-            headers["If-Match"] = requests.head(url, timeout=5).headers["ETag"]
+def check_proxy_object(url, content, settings):
+    """Both serving modes must reject the other's validator without returning any media."""
+    first = requests.get(cellular(url), timeout=5)
+    assert first.status_code == 200 and first.content == content
+    assert first.headers["Content-Disposition"] == "attachment"
+    headers = {"Range": "bytes=4-", "If-Match": first.headers["ETag"]}
+    fresh = cellular(url, 4)
+
+    fetch = partial(requests.get, fresh, headers=headers, timeout=5)
+
+    replies = sorted(race(fetch, fetch), key=lambda response: response.status_code)
+    assert replies[0].status_code == 206 and replies[0].content == content[4:]
+    assert replies[1].status_code == 409 and not replies[1].content
+    for mode in ("django", "xaccel"):
+        settings.MEDIA_SERVE_MODE = mode
+        mismatch = requests.get(cellular(url, 4), headers=headers, timeout=5)
+        assert (
+            mismatch.status_code == 412
+            and len(mismatch.content) <= 4096
+            and content[4:] not in mismatch.content
+        )
+        headers["If-Match"] = requests.head(url, timeout=5).headers["ETag"]
 
 
 def test_encoded_file_and_short_tail(library, settings, monkeypatch, tmp_path):
