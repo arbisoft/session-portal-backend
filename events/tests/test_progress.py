@@ -1,17 +1,23 @@
 """Exercise the shared playback and progress contracts."""
 
 # pylint: disable=redefined-outer-name,unused-import
+import json
 import uuid
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
+from events.factories import EventFactory, VideoAssetFactory
 from events.models import ProgressMutationReceipt, WatchProgress, WatchProgressSession
 from events.services.eligibility import change_asset
+from events.services.progress import enabled
 from events.tasks import prune_progress_receipts
 from events.tests.test_mobile import OBJECT, catalog
 from users.models import DeviceSession, MobileAppConfig, default_flags
@@ -23,8 +29,9 @@ FIELDS = {"revision", "server_received_at", "origin_platform", "resume_position_
 
 
 @pytest.fixture
-def progress(catalog):
+def progress(catalog, settings):
     """Enable PO-6 for iOS and construct a deterministic operation."""
+    settings.PROGRESS_COLLECTION_ENABLED = True
     client, asset = catalog
     MobileAppConfig.objects.create(platform="ios", flags={**default_flags(), "continue_watching": True})
     asset = change_asset(asset.pk, duration=1000)
@@ -47,6 +54,34 @@ def progress(catalog):
 def put(client, asset, data, **changes):
     """Write through the authenticated route."""
     return client.put(f"{ROOT}{asset.event_id}/", {**data, **changes}, format="json")
+
+
+def web_client() -> APIClient:
+    web = APIClient()
+    web.credentials(
+        HTTP_AUTHORIZATION="Bearer " + str(RefreshToken.for_user(DeviceSession.objects.get().user).access_token)
+    )
+    return web
+
+
+@pytest.mark.parametrize("approved", [False, True])
+@pytest.mark.parametrize("mobile", [False, True])
+def test_collection_matrix(progress, settings, approved, mobile):
+    """Mobile rollout never grants or withdraws web approval."""
+    client, asset, data = progress
+    assert put(client, asset, data).status_code == 200
+    settings.PROGRESS_COLLECTION_ENABLED = approved
+    MobileAppConfig.objects.update(flags={**default_flags(), "continue_watching": mobile})
+    MobileAppConfig.objects.create(platform="android", flags={**default_flags(), "continue_watching": True})
+    for actor, allowed in [(client, approved and mobile), (web_client(), approved)]:
+        assert actor.get(ROOT).status_code == (200 if allowed else 403)
+        assert actor.post(ROOT + "batch/", {"items": []}, format="json").status_code == (200 if allowed else 403)
+        assert bool(FIELDS.intersection(actor.get(OBJECT + "playback/").data)) == allowed
+        origin = "ios" if actor is client else "web"
+        result = put(actor, asset, data, origin_platform=origin, mutation_id=str(uuid.uuid4()))
+        assert result.status_code == (409 if allowed else 403)
+    settings.REVIEW_ENVIRONMENT = True
+    assert not enabled(client)
 
 
 def test_gate(progress):
@@ -73,10 +108,7 @@ def test_replay_conflict_and_web(progress):
     assert playback["resume_position_s"] == row["position_s"] == 30
     for key in FIELDS - {"resume_position_s"}:
         assert playback[key] == row[key] == first.data[key]
-    web = APIClient()
-    web.credentials(
-        HTTP_AUTHORIZATION="Bearer " + str(RefreshToken.for_user(DeviceSession.objects.get().user).access_token)
-    )
+    web = web_client()
     second = put(
         web,
         asset,
@@ -96,7 +128,8 @@ def test_replay_conflict_and_web(progress):
     assert client.get(OBJECT + "playback/").data["origin_platform"] == "web"
     assert web.get(ROOT).data["count"] == 1
     change_asset(asset.pk, captions_file="new.vtt")
-    assert put(client, asset, data).data["code"] == "media_changed"
+    assert put(client, asset, data).data == first.data
+    assert put(client, asset, data, mutation_id=str(uuid.uuid4())).data["code"] == "media_changed"
     assert web.get(ROOT).data["count"] == 0
     assert not FIELDS.intersection(client.get(OBJECT + "playback/").data)
 
@@ -109,7 +142,8 @@ def test_replay_conflict_and_web(progress):
         ({"position_s": 1001}, "invalid"),
         ({"position_s": 950}, "invalid"),
         ({"completed": True}, "invalid"),
-        ({"restart": True}, "invalid"),
+        ({"restart": True, "position_s": 29}, "invalid"),
+        ({"restart": True, "position_s": 950, "completed": True}, "invalid"),
         ({"origin_platform": "android"}, "invalid"),
         ({"sequence": 0}, "revision_conflict"),
         ({"asset_id": 100000}, "media_changed"),
@@ -144,11 +178,11 @@ def test_batch_restart_retention(progress):
         }
 
     assert batch([{}] * 101).status_code == 400
-    reply = batch([item(1, 950, completed=True), {}, item(1, 99), item(2, 29, restart=True)])
+    reply = batch([item(1, 950, completed=True), {}, item(1, 99), item(2, 29)])
     assert [entry["status"] for entry in reply.data["results"]] == [200, 400, 409, 200]
     row = WatchProgress.objects.get()
-    assert row.completed_at and row.reset_at and client.get(ROOT).data["count"] == 0
-    assert batch([item(3, 31)]).data["results"][0]["completed"] is False
+    assert row.completed_at and not row.reset_at and client.get(ROOT).data["count"] == 0
+    assert batch([item(3, 30, restart=True)]).data["results"][0]["completed"] is False
     assert client.get(ROOT).data["count"] == 1
     old = timezone.now() - timedelta(days=366)
     ProgressMutationReceipt.objects.update(created_at=timezone.now() - timedelta(days=32))
@@ -175,13 +209,14 @@ def test_simultaneous_first_write(progress):
 
 
 def test_hidden_and_wrong_device(progress):
-    """Access is checked even on exact retries. Wrong or revoked installations cannot read or write."""
+    """Only new writes check visibility. Wrong or revoked installations cannot read or write."""
     client, asset, data = progress
     assert put(client, asset, data).status_code == 200
     event = asset.event
     event.status = "ARCHIVED"
     event.save()
-    assert put(client, asset, data).status_code == 404
+    assert put(client, asset, data).status_code == 200
+    assert put(client, asset, data, mutation_id=str(uuid.uuid4())).status_code == 404
     assert client.get(ROOT).data["count"] == 0
     wrong = APIClient()
     headers = dict(client._credentials)  # pylint: disable=protected-access
@@ -199,3 +234,48 @@ def test_last_thirty_seconds(progress):
     reply = put(client, asset, data, duration_s=300, position_s=270, completed=True)
     assert reply.status_code == 200 and reply.data["completed"]
     assert client.get(ROOT).data["count"] == 0
+
+
+@pytest.mark.parametrize("platform", ["web", "ios"])
+def test_restart_contract(progress, platform):
+    """Replay the same seek and checkpoint sequence on both transports."""
+    client, asset, data = progress
+    if platform == "web":
+        client = web_client()
+    fixture = Path(__file__).parents[2] / "docs/mobile/progress-restart.json"
+    for step in json.loads(fixture.read_text(encoding="utf-8")):
+        if not step["write"]:
+            assert WatchProgress.objects.get().completed_at
+            continue
+        reply = put(
+            client, asset, data, origin_platform=platform, position_s=step["position_s"],
+            mutation_id=str(uuid.uuid4()), **step["write"]
+        )
+        assert reply.status_code == 200
+        assert reply.data["completed"] == step["write"]["completed"]
+        assert reply.data["revision"] == step["write"]["sequence"]
+        assert bool(WatchProgress.objects.get().reset_at) == (reply.data["revision"] > 1)
+
+
+def test_empty_conflict(progress):
+    client, asset, data = progress
+    reply = put(client, asset, data, base_revision=4)
+    assert reply.status_code == 409 and reply.data["code"] == "revision_conflict"
+    state = reply.data["canonical"]
+    assert state["revision"] == state["position_s"] == 0
+    assert state["origin_platform"] is state["server_received_at"] is None
+    assert not state["completed"] and not WatchProgress.objects.exists()
+
+
+def test_card_query_count(progress, django_assert_num_queries):
+    """Increasing the page size must not issue extra card lookups."""
+    client, asset, data = progress
+    assert put(client, asset, data).status_code == 200
+    with CaptureQueriesContext(connection) as queries:
+        assert client.get(ROOT).data["count"] == 1
+    other = VideoAssetFactory(event=EventFactory(), video_file="second.mp4", duration=1000)
+    change_asset(other.pk, playable_on_mobile=True)
+    assert put(client, other, data, mutation_id=str(uuid.uuid4()), asset_id=other.pk).status_code == 200
+    with django_assert_num_queries(len(queries)):
+        page = client.get(ROOT).data
+    assert page["count"] == len(page["results"]) == 2

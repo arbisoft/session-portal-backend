@@ -1,0 +1,6 @@
+[
+  {"position_s": 950, "write": {"base_revision": 0, "sequence": 1, "completed": true, "restart": false}},
+  {"position_s": 5, "write": null},
+  {"position_s": 35, "write": {"base_revision": 1, "sequence": 2, "completed": false, "restart": true}},
+  {"position_s": 40, "write": {"base_revision": 2, "sequence": 3, "completed": false, "restart": false}}
+]

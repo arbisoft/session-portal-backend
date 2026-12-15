@@ -2,9 +2,11 @@
 
 ## Progress
 
-Leave both platform flags for `continue_watching` off until PO-6 approval. Each mobile client uses its registered platform. The web player shares the feature when either platform is enabled. Turning both off immediately blocks reads and writes with 403 `disabled` and removes all four resume fields. Daily retention continues to run.
+Set `PROGRESS_COLLECTION_ENABLED=1` on staff only after PO-6 approval. It defaults off and review always disables collection. Web requires this approval. Mobile also requires `continue_watching` on its registered platform. A disabled client receives 403 `disabled` on progress routes and no resume fields on playback. Daily retention continues independently.
 
-Send the operation in BE-3.1 to PUT /api/v1/me/progress/{event_id}/. For POST /api/v1/me/progress/batch/ put the event_id in each item. Results preserve input order and include status alongside the single-operation body. A 409 revision_conflict includes the current snapshot in canonical. Use a new mutation ID for a new operation. A mismatched current asset or version returns 409 media_changed. Submit whole seconds and the server duration. Set completed at 95 percent or with at most 30 seconds remaining. Restart below 30 seconds marks a reset. The previous completion clears when playback reaches the 30-second continue threshold again.
+Send the operation in BE-3.1 to PUT /api/v1/me/progress/{event_id}/. For POST /api/v1/me/progress/batch/ put the event_id in each item. Results preserve input order and include status alongside the single-operation body. A 409 revision_conflict includes the current snapshot in canonical. Use a new mutation ID for a new operation. A mismatched current asset or version returns 409 media_changed. Submit whole seconds and the server duration. Set completed at 95 percent or with at most 30 seconds remaining. After restarting a completed recording below 30 seconds, keep that seek local. Send one `restart=true`, `completed=false` operation at the first unfinished checkpoint at or beyond 30 seconds. That mutation records the reset and clears completion together. Later checkpoints use `restart=false`. Web and mobile should replay [the restart sequence](progress-restart.json) in their contract tests.
+
+For a missing row, revision conflict returns revision and position zero, completed false, and null origin and receipt time. Adopt the canonical state on conflict. Preserve local resume on transient failures, retrying the identical mutation after recovery. An authenticated identical retry returns its stored result even if the recording has since changed or become hidden.
 
 ## Caption cutover
 

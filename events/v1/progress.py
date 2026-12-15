@@ -44,9 +44,17 @@ class SavedPosition(serializers.Serializer):
     duration_s = serializers.IntegerField()
     revision = serializers.IntegerField()
     completed = serializers.BooleanField()
-    origin_platform = serializers.CharField()
-    server_received_at = serializers.DateTimeField()
+    origin_platform = serializers.CharField(allow_null=True)
+    server_received_at = serializers.DateTimeField(allow_null=True)
     mutation_id = serializers.UUIDField(required=False)
+
+
+class ProgressConflict(serializers.Serializer):
+    """A revision conflict includes the authoritative snapshot, including an empty revision zero."""
+
+    code = serializers.CharField()
+    detail = serializers.CharField()
+    canonical = SavedPosition(required=False)
 
 
 class ContinueItem(SavedPosition):
@@ -112,7 +120,7 @@ class ProgressUpdate(ProgressView):
 
     http_method_names = ["put"]
 
-    @extend_schema(request=Mutation, responses=SavedPosition)
+    @extend_schema(request=Mutation, responses={200: SavedPosition, 409: ProgressConflict})
     def put(self, request, event_id):
         """Use the route as the authoritative event identifier."""
         if not isinstance(request.data, dict) or "event_id" in request.data:
@@ -162,13 +170,8 @@ class ProgressList(ProgressView):
             raise MobileError("invalid", 400)
         pagination = CustomPageNumberPagination()
         page = pagination.paginate_queryset(in_progress(request), request)
-        results = []
-        for row in page:
-            if (
-                row.event
-                and (asset := row.event.playable_video())
-                and (asset.pk, asset.media_version) == (row.asset_id, row.media_version)
-            ):
-                card = EventSerializer(row.event, context={"request": request}).data
-                results.append({**snapshot(row), "event": card})
+        results = [
+            {**snapshot(row), "event": EventSerializer(row.event, context={"request": request}).data}
+            for row in page
+        ]
         return pagination.get_paginated_response(results)
