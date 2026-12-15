@@ -10,8 +10,6 @@ import pytest
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from django.db import connection
-from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from events.factories import EventFactory, VideoAssetFactory
@@ -271,11 +269,11 @@ def test_card_query_count(progress, django_assert_num_queries):
     """Increasing the page size must not issue extra card lookups."""
     client, asset, data = progress
     assert put(client, asset, data).status_code == 200
-    with CaptureQueriesContext(connection) as queries:
+    with django_assert_num_queries(9):
         assert client.get(ROOT).data["count"] == 1
     other = VideoAssetFactory(event=EventFactory(), video_file="second.mp4", duration=1000)
     change_asset(other.pk, playable_on_mobile=True)
     assert put(client, other, data, mutation_id=str(uuid.uuid4()), asset_id=other.pk).status_code == 200
-    with django_assert_num_queries(len(queries)):
+    with django_assert_num_queries(9):
         page = client.get(ROOT).data
     assert page["count"] == len(page["results"]) == 2
