@@ -1,7 +1,6 @@
 """Mobile library endpoints. Each transfer is scoped to the authenticated installation family."""
 
 import logging
-from pathlib import Path
 from uuid import UUID
 
 from drf_spectacular.contrib.rest_framework_simplejwt import SimpleJWTScheme
@@ -17,9 +16,8 @@ from django.utils import timezone
 
 from events.grants import issue
 from events.models import DownloadLicense, Event
-from events.renditions import digest
+from events.services.captions import download_captions
 from events.services.downloads import (
-    caption_field,
     lock_family,
     locked_licenses,
     options,
@@ -56,20 +54,11 @@ def download_urls(request: Request, row: DownloadLicense) -> dict:
     """Renewing URLs never modifies the underlying licence."""
     asset = row.video_asset
     path, expiry = issue(request, asset, "download", f"me/downloads/{row.pk}/file/", license_row=row)
-    captions = []
-    field = caption_field(asset)
-    if field:
-        cue, _ = issue(request, asset, "download_caption", "captions/en.vtt", license_row=row)
-        captions.append(
-            {
-                "lang": "en",
-                "label": "English",
-                "size_bytes": field.size,
-                "sha256": digest(Path(field.path)),
-                "url": settings.PUBLIC_API_ORIGIN + cue,
-            }
-        )
-    return {"url": settings.PUBLIC_API_ORIGIN + path, "url_expires_at": expiry, "captions": captions}
+    return {
+        "url": settings.PUBLIC_API_ORIGIN + path,
+        "url_expires_at": expiry,
+        "captions": download_captions(request, row),
+    }
 
 
 class DownloadAuthentication(MobileJWTAuthentication):

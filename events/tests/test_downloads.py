@@ -19,7 +19,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from django.contrib.auth.models import Group
 from django.core.files.base import ContentFile
-from django.core.files.storage import FileSystemStorage
+from django.core.files.storage import FileSystemStorage, InMemoryStorage
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -721,3 +721,17 @@ def test_client_version_and_reattestation(library):
     assert response.status_code == 401 and response.json()["code"] == "reattest_required"
     row = DownloadLicense.objects.get()
     assert not row.revoked_at and row.revision == 1
+
+
+def test_caption_checksum_uses_storage_once(library, monkeypatch):
+    """Issue and renewal read a non-filesystem track only once and sign distinct URLs."""
+    client, _, _ = library
+    storage = InMemoryStorage()
+    storage.save("en.vtt", ContentFile(VTT))
+    monkeypatch.setattr(VideoAsset.captions_file.field, "storage", storage)
+    with patch.object(storage, "open", wraps=storage.open) as opened:
+        issued = issue(library).json()
+        refreshed = client.post(ROOT + issued["license_id"] + "/renew-url/").json()
+        opened.assert_called_once_with("en.vtt", "rb")
+    assert issued["captions"][0]["url"] != refreshed["captions"][0]["url"]
+    assert refreshed["captions"][0]["sha256"] == hashlib.sha256(VTT).hexdigest()
