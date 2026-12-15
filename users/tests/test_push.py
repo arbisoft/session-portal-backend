@@ -514,3 +514,25 @@ def test_held_delivery_dst(registered, isolated, monkeypatch, start, end, releas
     now = release
     isolated.drain()
     assert len(isolated.messages) == 1 and PushDelivery.objects.get().state == "accepted"
+
+
+@pytest.mark.parametrize("step", ["prepare", "send", "settle"])
+def test_unexpected_claim_failure(registered, isolated, monkeypatch, step):
+    """A malformed row cannot delay the rest of the queue or leak its exception."""
+    first = PushDelivery.objects.get()
+    publish()
+    fan_out()
+    target = isolated if step == "send" else delivery
+    original = getattr(target, step)
+
+    def fail_once(*args):
+        monkeypatch.setattr(target, step, original)
+        raise ValueError("sensitive")
+
+    monkeypatch.setattr(target, step, fail_once)
+    isolated.drain()
+    first.refresh_from_db()
+    assert first.state == "failed" and first.last_error == "unexpected"
+    assert first.claim is None and first.lease_until is None
+    assert PushDelivery.objects.exclude(pk=first.pk).get().state == "accepted"
+    assert registered.device.push_token == "shared"

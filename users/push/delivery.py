@@ -3,10 +3,11 @@
 import logging
 import random
 import uuid
+from contextlib import contextmanager
 from datetime import timedelta
 
 from django.conf import settings
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -186,6 +187,22 @@ def settle(claim, message, result):
     finish(row, outcome, error)
 
 
+@contextmanager
+def isolate(claim: PushDelivery):
+    """Roll back a broken step before retiring only the lease this worker still owns."""
+    try:
+        yield
+    except Exception:  # pylint: disable=broad-exception-caught
+        logger.exception("Unexpected push failure delivery=%s", claim.pk)
+        try:
+            with transaction.atomic():
+                PushDelivery.objects.filter(pk=claim.pk, claim=claim.claim, state=State.SENDING).update(
+                    state=State.FAILED, last_error="unexpected", lease_until=None, claim=None
+                )
+        except DatabaseError:
+            logger.exception("Unable to retire push lease delivery=%s", claim.pk)
+
+
 def send_due(provider=None, limit=100):
     """Drain a bounded number of due claims; expired leases are eligible on the next sweep."""
     if not enabled():
@@ -202,7 +219,8 @@ def send_due(provider=None, limit=100):
         if claim is None:
             break
         if claim.claim:
-            message = prepare(claim)
-            if message:
-                result = (provider or providers.transport()).send(message)
-                settle(claim, message, result)
+            with isolate(claim):
+                message = prepare(claim)
+                if message:
+                    result = (provider or providers.transport()).send(message)
+                    settle(claim, message, result)
