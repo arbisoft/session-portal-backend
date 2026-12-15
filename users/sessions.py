@@ -1,0 +1,197 @@
+import base64
+import hashlib
+import json
+import logging
+import re
+import secrets
+from datetime import timedelta
+
+from cryptography.fernet import Fernet, InvalidToken
+
+from django.conf import settings
+from django.core.cache import cache
+from django.db import transaction
+from django.utils import timezone
+
+from users.errors import MobileError
+from users.identity import advisory_lock, resolve_google
+from users.models import DeviceSession, PushTokenOwnership, UserDevice
+from users.tokens import as_time, family_error, mint_pair, reviewer_deadline
+from users.v1.serializers import CurrentUserSerializer
+
+logger = logging.getLogger("asp_api")
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def fingerprint(**fields):
+    return digest(json.dumps(fields, sort_keys=True, separators=(",", ":"), default=str))
+
+
+def secret_hash(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{43}=?", value):
+        raise MobileError("installation_mismatch", 409)
+    raw = base64.urlsafe_b64decode(value[:43] + "=")
+    if base64.urlsafe_b64encode(raw).decode()[:43] != value[:43]:
+        raise MobileError("installation_mismatch", 409)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def save_snapshot(key, data, ttl):
+    encrypted = Fernet(settings.MOBILE_REPLAY_KEY).encrypt(json.dumps([key, data]).encode())
+    cache.set(key, encrypted, ttl)
+
+
+def load_snapshot(key, ttl):
+    blob = cache.get(key)
+    if not blob:
+        return None
+    try:
+        label, data = json.loads(Fernet(settings.MOBILE_REPLAY_KEY).decrypt(blob, ttl=ttl))
+        return data if key == label else None
+    except InvalidToken:
+        return None
+
+
+def lock_ownership(token_hash, now):
+    return PushTokenOwnership.objects.select_for_update().get_or_create(
+        push_token_hash=token_hash, defaults={"updated_at": now}
+    )[0]
+
+
+def reset_registration(device, now, *, replacement=False):
+    if device.push_token:
+        ownership = lock_ownership(digest(device.push_token), now)
+        ownership.assignment_seq += 1
+        ownership.updated_at = now
+        ownership.save()
+    if device.push_token or not replacement:
+        device.token_generation += 1
+    device.registration_revision += 1
+    device.push_token = None
+    device.push_provider = device.apns_environment = ""
+    device.local_unread = 0
+    device.notifications_enabled = False
+    device.active_session = None
+    device.save()
+
+
+def close_family(family, now, reason, *, replacement=False):
+    if family.revoked_at or family.expired_at:
+        return
+    if reason == "expired":
+        family.expired_at = now
+    else:
+        family.revoked_at = now
+        family.revoke_reason = reason
+    family.preview_pubkey = family.push_recovery = None
+    family.save(update_fields=["expired_at", "revoked_at", "revoke_reason", "preview_pubkey", "push_recovery"])
+    if not replacement and family.device.active_session_id == family.id:
+        reset_registration(family.device, now)
+    logger.info("Session closed device=%s family=%s reason=%s", family.device_id, family.pk, reason)
+
+
+def lock_for_login(metadata, secret, reviewer):
+    did = metadata["device_id"]
+    ids = {did}
+    if reviewer:
+        advisory_lock("reviewer", reviewer.pk)
+        ids.update(
+            DeviceSession.objects.filter(user=reviewer, expired_at=None, revoked_at=None).values_list(
+                "device_id", flat=True
+            )
+        )
+    devices = {}
+    for key in sorted(ids):
+        if key == did:
+            device, _ = UserDevice.objects.select_for_update().get_or_create(
+                device_id=key, defaults={"installation_secret_hash": secret, "platform": metadata["platform"]}
+            )
+            if not secrets.compare_digest(device.installation_secret_hash, secret):
+                raise MobileError("installation_mismatch", 409)
+            devices[key] = device
+        else:
+            devices[key] = UserDevice.objects.select_for_update().get(pk=key)
+    rows = list(DeviceSession.objects.select_for_update().filter(device_id__in=ids).order_by("id"))
+    for row in rows:
+        row.device = devices[row.device_id]
+    return devices[did], rows
+
+
+def replay_login(device, rows, key, request_hash, now):
+    snapshot = load_snapshot(key, 120)
+    if snapshot:
+        if snapshot["hash"] != request_hash:
+            raise MobileError("idempotency_conflict", 409)
+        response = snapshot["response"]
+        family = next((row for row in rows if str(row.id) == response["session_id"]), None)
+        if family and not family_error(family, now):
+            return response
+    raise MobileError("login_superseded", 409, last_login_seq=device.last_login_seq)
+
+
+@transaction.atomic
+def login(data, *, claims=None, reviewer=None):
+    metadata = data["device"]
+    secret = secret_hash(data.get("installation_secret"))
+    device, rows = lock_for_login(metadata, secret, reviewer)
+    now = timezone.now()
+    seq, attempt = data["login_seq"], data["login_attempt_id"]
+    subject = reviewer.pk if reviewer else [claims["iss"], claims["sub"]]
+    request_hash = fingerprint(subject=subject, login_seq=seq, device=metadata)
+    key = f"login:{device.pk}:{attempt}"
+    if attempt == device.last_login_attempt_id:
+        return replay_login(device, rows, key, request_hash, now)
+    if seq <= device.last_login_seq:
+        raise MobileError("login_superseded", 409, last_login_seq=device.last_login_seq)
+    user = reviewer or resolve_google(claims)
+    for row in rows:
+        if row.device_id == device.pk:
+            lapsed = row.refresh_expires_at <= now or (row.expires_hard_at and row.expires_hard_at <= now)
+            close_family(row, now, "expired" if lapsed else "replaced", replacement=True)
+    reset_registration(device, now, replacement=True)
+    hard = None
+    if reviewer:
+        reviewer.refresh_from_db()
+        end = reviewer_deadline(reviewer)
+        if not end or end <= now:
+            raise MobileError("reviewer_only", 403)
+        hard = min(end, now + timedelta(days=14))
+        live = [r for r in rows if r.user_id == user.pk and not family_error(r, now)]
+        if len(live) >= 5:
+            close_family(min(live, key=lambda r: (r.created, r.pk)), now, "reviewer_cap")
+    capability = secrets.token_urlsafe(32)
+    family = DeviceSession(
+        device=device,
+        user=user,
+        kind="reviewer" if reviewer else "google",
+        expires_hard_at=hard,
+        last_attested_at=now if reviewer else as_time(claims["iat"]),
+        revoke_credential_hash=digest(capability),
+    )
+    pair = mint_pair(family, now)
+    family.save(force_insert=True)
+    for field, value in metadata.items():
+        setattr(device, field, value)
+    device.active_session = family
+    device.last_login_seq, device.last_login_attempt_id = seq, attempt
+    device.save()
+    profile = dict(
+        CurrentUserSerializer(user).data, role="reviewer" if reviewer else "staff" if user.is_staff else "user"
+    )
+    response = dict(
+        **pair,
+        user=profile,
+        session_id=str(family.id),
+        revoke_credential=capability,
+        device=dict(
+            device_id=str(device.pk),
+            token_generation=device.token_generation,
+            registration_revision=device.registration_revision,
+        ),
+    )
+    transaction.on_commit(lambda: save_snapshot(key, {"response": response, "hash": request_hash}, 120))
+    logger.info("Session opened device=%s family=%s user=%s", device.pk, family.pk, user.pk)
+    return response

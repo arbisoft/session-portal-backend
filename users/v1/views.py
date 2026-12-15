@@ -4,7 +4,6 @@ from rest_framework.generics import ListAPIView, RetrieveAPIView
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from django.conf import settings
@@ -15,6 +14,7 @@ from django.db.models import Q
 from arbisoft_sessions_portal.services.google.google_user_info import GoogleUserInfoService
 from users.identity import resolve_google
 from users.permissions import IsStaffPermission
+from users.tokens import MobileJWTAuthentication
 from users.v1.serializers import CurrentUserSerializer, EmailLoginSerializer, LoginUserSerializer, UserSearchSerializer
 
 user_model = get_user_model()
@@ -240,7 +240,8 @@ class CurrentUserView(RetrieveAPIView):
     Session auth is excluded because the endpoint is a pure Bearer-token validity probe.
     """
 
-    authentication_classes = [JWTAuthentication]
+    authentication_classes = [MobileJWTAuthentication]
+    http_method_names = ['get']
     permission_classes = [IsAuthenticated]
     serializer_class = CurrentUserSerializer
 

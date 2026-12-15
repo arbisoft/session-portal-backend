@@ -153,6 +153,8 @@ class TestCurrentUserAPI:
             "full_name": "Test User",
             "email": user.email,
             "is_staff": False,
+            "avatar": None,
+            "unread_notifications": 0,
         }
 
     def test_full_name_falls_back_to_email(self, api_client):

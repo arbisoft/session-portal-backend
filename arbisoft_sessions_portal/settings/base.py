@@ -323,3 +323,11 @@ REST_FRAMEWORK['DEFAULT_THROTTLE_RATES'].update(
     auth_login='10/min', auth_refresh='30/min', reviewer_login='5/min', offline_logout='10/min', playback='60/min',
 )
 REST_FRAMEWORK['EXCEPTION_HANDLER'] = 'users.errors.api_error'
+TRUSTED_PROXY_IPS = csv_setting('TRUSTED_PROXY_IPS')
+REST_FRAMEWORK['DEFAULT_AUTHENTICATION_CLASSES'] = ['users.tokens.WebJWTAuthentication']
+MIDDLEWARE.insert(0, 'users.config.mobile_policy')
+CELERY_BEAT_SCHEDULE.update({
+    'beat-heartbeat': {'task': 'users.tasks.beat_heartbeat', 'schedule': 60},
+    'expire-stale-sessions': {'task': 'users.tasks.expire_stale_sessions', 'schedule': 86400},
+    'flushexpiredtokens': {'task': 'users.tasks.prune_credentials', 'schedule': 86400},
+})

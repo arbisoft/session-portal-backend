@@ -26,9 +26,12 @@ from django.conf import settings
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView, SpectacularRedocView
 
 from events.models import PUBLIC_MEDIA_DIRS
+from users.config import AppConfigView, health
 
 
 urlpatterns = [
+    path("api/v1/app-config/", AppConfigView.as_view(), name="app-config"),
+    path("api/v1/health/", health, name="health"),
     path('api/schema/', SpectacularAPIView.as_view(), name='schema'),
     path('api/docs/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
     path('api/redoc/', SpectacularRedocView.as_view(url_name='schema'), name='redoc'),
