@@ -217,7 +217,9 @@ class MobileAppConfig(models.Model):
         for minimum in self.flag_min_versions.values():
             version(minimum)
         if self.flags["hls"]:
-            raise ValidationError({"flags": "HLS is unavailable before 1.1."})
+            minimum = self.flag_min_versions.setdefault("hls", "1.1.0")
+            if tuple(map(int, minimum.split("."))) < (1, 1, 0):
+                raise ValidationError({"flag_min_versions": "HLS requires version 1.1.0 or later."})
 
 
 class Notification(models.Model):
@@ -238,3 +240,24 @@ class Notification(models.Model):
     class Meta:
         indexes = [models.Index(fields=["user"], condition=Q(read_at__isnull=True), name="notif_unread")]
         constraints = [models.UniqueConstraint(fields=["user", "user_seq"], name="uniq_user_seq")]
+
+
+class DirectoryRun(models.Model):
+    """Keep audit totals and only the latest successful tenant snapshot."""
+
+    customer = models.CharField(max_length=128)
+    started_at = models.DateTimeField(auto_now_add=True)
+    finished_at = models.DateTimeField(null=True)
+    status = models.CharField(max_length=16, default="running")
+    reason = models.CharField(max_length=64, blank=True)
+    snapshot = models.JSONField(default=dict)
+    population = models.PositiveIntegerField(default=0)
+    disabled = models.PositiveIntegerField(default=0)
+    unconfirmed_count = models.PositiveIntegerField(default=0)
+    unconfirmed_user_ids = models.JSONField(default=list)
+
+    def __str__(self):
+        return f"Directory run {self.pk} ({self.status})"
+
+    class Meta:
+        indexes = [models.Index(fields=["customer", "status", "-started_at"])]

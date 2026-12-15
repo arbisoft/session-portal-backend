@@ -112,7 +112,7 @@ class EventSerializer(serializers.ModelSerializer):
     def get_has_captions(self, event) -> bool:
         """Indicate whether the selected source has a caption attachment."""
         video = event.playable_video()
-        return bool(video and video.captions_file)
+        return bool(video and video.captions_file and video.captions_file.name.lower().endswith(".vtt"))
 
     def get_thumbnail_url(self, event) -> str:
         """Qualify poster paths with the public origin even on loopback requests."""

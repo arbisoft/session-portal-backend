@@ -5,6 +5,7 @@ import json
 import re
 import secrets
 from datetime import timedelta
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
@@ -31,6 +32,8 @@ def issue(request, asset, purpose, selector, *, license_row=None):
     """Bind a short-lived URL to the current user, content versions and object selector."""
     now = timezone.now()
     family = getattr(request, "family", None)
+    if not family and purpose not in ("thumb", "caption"):
+        raise MobileError("token_invalid")
     end = now + timedelta(seconds=86400 if purpose == "thumb" else min(21600, asset.duration + 7200))
     if license_row:
         end = min(now + timedelta(days=1), license_row.offline_valid_until)
@@ -71,13 +74,21 @@ def sign_grant(grant: dict) -> str:
     return message + "." + sign(keys[kid], message)
 
 
+@lru_cache(maxsize=512)
+def check_signature(key, message, signature):
+    """Cache only successful signatures. Changes to key material invalidate a hit."""
+    if not hmac.compare_digest(sign(key, message), signature):
+        raise ValueError
+
+
 def verify(token, purpose, selector):
     """Authenticate a grant and reject use for another media object."""
     try:
         kid, payload, signature = token.split(".")
         key = settings.MEDIA_GRANT_KEYS[kid]
-        if not hmac.compare_digest(sign(key, kid + "." + payload), signature):
+        if len(token) > 4096:
             raise ValueError
+        check_signature(key, kid + "." + payload, signature)
         grant = json.loads(base64.urlsafe_b64decode(payload + "==="))
         if (
             grant["purpose"] != purpose

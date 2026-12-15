@@ -35,6 +35,62 @@ erDiagram
     DeviceSession ||--o{ TransferClaim : reserves
     DownloadLicense |o--o| TransferClaim : fulfills
 
+    auth_User ||--o{ WatchProgress : resumes
+    Event ||--o{ WatchProgress : tracks
+    auth_User ||--o{ WatchProgressSession : sequences
+    auth_User ||--o{ ProgressMutationReceipt : retries
+    WatchProgress {
+        bigint asset_id
+        int media_version
+        int position_s
+        int duration_s
+        int revision
+        uuid play_session_id
+        string origin_platform
+        datetime server_received_at
+        datetime reset_at
+        datetime completed_at
+    }
+    WatchProgressSession {
+        bigint asset_id
+        int media_version
+        uuid play_session_id
+        bigint highest_sequence
+        datetime updated_at
+    }
+    ProgressMutationReceipt {
+        uuid mutation_id
+        string request_hash
+        json response_json
+        datetime created_at
+    }
+
+    VideoAsset |o--o{ HlsPackage : packages
+    HlsPackage {
+        bigint asset_id FK
+        bigint retired_asset_id
+        datetime retired_at
+        int attempts
+        datetime last_failed_at
+        int media_version
+        string status
+        json inventory
+        datetime updated_at
+    }
+
+    DirectoryRun {
+        string customer
+        datetime started_at
+        datetime finished_at
+        string status
+        string reason
+        json snapshot
+        int population
+        int disabled
+        int unconfirmed_count
+        json unconfirmed_user_ids
+    }
+
     auth_User {
         int id PK
         string username
@@ -78,6 +134,7 @@ erDiagram
         string status
         datetime conversion_started_at "nullable"
         string captions_file "nullable"
+        string captions_source "retained SRT storage key"
         bigint file_size "bytes"
         integer view_count
         uuid association_id

@@ -17,7 +17,14 @@ from django.utils import timezone
 
 from events import renditions, thumbnails
 from events.media import TranscodeError, ingest_source
-from events.models import DownloadAttempt, TransferClaim, VideoAsset
+from events.models import (
+    DownloadAttempt,
+    ProgressMutationReceipt,
+    TransferClaim,
+    VideoAsset,
+    WatchProgress,
+    WatchProgressSession,
+)
 from events.services.eligibility import (
     change_asset,
     clean_retired,
@@ -26,6 +33,8 @@ from events.services.eligibility import (
     start_conversion,
     start_media_work,
 )
+from events.services.hls import build_package
+from events.services.hls_lifecycle import prune_retired
 from events.services.validation import reconcile
 from events.v1.uploads import cleanup_sessions, conversion_claim, finalize_session, release_idle_connection
 from users.models import DeviceSession
@@ -276,3 +285,25 @@ def prune_download_attempts() -> None:
 def prune_transfer_claims() -> None:
     """Outlive the native deletion outbox and preserve idempotency while a licence is retained."""
     TransferClaim.objects.filter(updated_at__lt=timezone.now() - timedelta(days=31)).delete()
+
+
+@shared_task
+def prune_progress_receipts():
+    """Keep operation replies beyond the 30-day client outbox and history for one year."""
+    now = timezone.now()
+    ProgressMutationReceipt.objects.filter(created_at__lt=now - timedelta(days=31)).delete()
+    cutoff = now - timedelta(days=365)
+    WatchProgressSession.objects.filter(updated_at__lt=cutoff).delete()
+    WatchProgress.objects.filter(server_received_at__lt=cutoff).delete()
+
+
+@shared_task(acks_late=True, reject_on_worker_lost=True)
+def generate_hls(video_asset_id, media_version):
+    """Package a previously admitted version on the media queue."""
+    build_package(video_asset_id, media_version)
+
+
+@shared_task
+def prune_hls() -> None:
+    """Remove retired packages after all outstanding tree grants have expired."""
+    prune_retired()

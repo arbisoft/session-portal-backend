@@ -451,6 +451,8 @@ def test_concurrent_transfers(library):
         return response.status_code, body(response) if response.streaming else response.content
 
     assert sorted(race(read, read)) == [(200, CONTENT), (409, b"")]
+    url = cellular(first["captions"][0]["url"])
+    assert sorted(race(read, read)) == [(200, VTT), (409, b"")]
     resource = ROOT + first["license_id"] + "/"
     result, deleted = race(lambda: validate(client, item(first)), lambda: client.delete(resource))
     assert deleted.status_code == 204 and result["status"] in ("valid", "revoked")

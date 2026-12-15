@@ -14,8 +14,8 @@ import os
 from datetime import timedelta
 from pathlib import Path
 
-from dotenv import load_dotenv
 from celery.schedules import crontab
+from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -218,6 +218,7 @@ CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", CELERY_BROKER_URL)
 CELERY_TASK_ROUTES = {
     'events.tasks.generate_renditions': {'queue': 'media'},
     'events.tasks.generate_thumbnails': {'queue': 'media'},
+    'events.tasks.generate_hls': {'queue': 'media'},
 }
 CELERY_BEAT_SCHEDULE = {
     'reconcile-licences': {'task': 'events.tasks.reconcile_licences', 'schedule': 600},
@@ -320,6 +321,7 @@ def csv_setting(key, default=''):
 
 APPEND_SLASH = False
 REVIEW_ENVIRONMENT = os.getenv('REVIEW_ENVIRONMENT') == '1'
+PROGRESS_COLLECTION_ENABLED = not REVIEW_ENVIRONMENT and os.getenv("PROGRESS_COLLECTION_ENABLED") == "1"
 PUSH_DELIVERY_ENABLED = not REVIEW_ENVIRONMENT and os.getenv('PUSH_DELIVERY_ENABLED') == '1'
 if REVIEW_ENVIRONMENT:
     SENTRY_ENVIRONMENT = 'review'
@@ -336,7 +338,7 @@ PUBLIC_API_ORIGIN = os.getenv('PUBLIC_API_ORIGIN', 'https://review-sessions.arbi
                               else 'https://sessions.arbisoft.com').rstrip('/')
 MOBILE_JWT_ISSUER = PUBLIC_API_ORIGIN
 # Grant objects implement receiver CORS without cookies, including real preflight requests.
-CORS_URLS_REGEX = r"^/(?!api/v1/(?:events/videoasset/[^/]+/(?:stream|captions|thumbnail)|me/downloads/[^/]+/file)/).*"
+CORS_URLS_REGEX = r"^/(?!api/v1/(?:events/videoasset/[^/]+/(?:stream|captions|thumbnail|hls)|me/downloads/[^/]+/file)/).*"
 GOOGLE_OAUTH_CLIENT_IDS = csv_setting('GOOGLE_OAUTH_CLIENT_IDS')
 ALLOWED_GOOGLE_HD = csv_setting('ALLOWED_GOOGLE_HD', 'arbisoft.com,edly.io')
 VPN_CIDRS = csv_setting('VPN_CIDRS')
@@ -356,7 +358,17 @@ MIDDLEWARE.insert(0, 'users.config.mobile_policy')
 # A rendition batch can decode the source and encode and verify two outputs.
 CELERY_BROKER_TRANSPORT_OPTIONS = {"visibility_timeout": 5 * VIDEO_TRANSCODE_TIMEOUT_SECONDS + 3600}
 MIDDLEWARE.insert(0, 'events.middleware.download_errors')
+DIRECTORY_ENABLED = not REVIEW_ENVIRONMENT and os.getenv("DIRECTORY_ENABLED") == "1"
+DIRECTORY_ADMIN = os.getenv("DIRECTORY_ADMIN")
+DIRECTORY_CUSTOMER = os.getenv("DIRECTORY_CUSTOMER", "")
+DIRECTORY_CREDENTIALS_FILE = os.getenv("DIRECTORY_CREDENTIALS_FILE")
+DIRECTORY_MIN_POPULATION = int(os.getenv("DIRECTORY_MIN_POPULATION") or "0")
+DIRECTORY_MAX_DISABLE = int(os.getenv("DIRECTORY_MAX_DISABLE", "5"))
 CELERY_BEAT_SCHEDULE.update({
+    "directory-nightly": {"task": "users.tasks.sync_directory", "schedule": crontab(hour=2, minute=0)},
+    "directory-age": {"task": "users.tasks.monitor_directory", "schedule": 900},
+    "prune-hls": {"task": "events.tasks.prune_hls", "schedule": 3600},
+    "prune-progress-receipts": {"task": "events.tasks.prune_progress_receipts", "schedule": 86400},
     'beat-heartbeat': {'task': 'users.tasks.beat_heartbeat', 'schedule': 60},
     'expire-stale-sessions': {'task': 'users.tasks.expire_stale_sessions', 'schedule': 86400},
     'flushexpiredtokens': {'task': 'users.tasks.prune_credentials', 'schedule': 86400},

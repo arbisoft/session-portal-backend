@@ -3,19 +3,30 @@
 import logging
 import uuid
 from datetime import datetime, timedelta
+from functools import partial
 
 from django.conf import settings
 from django.db import models, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from events.models import Event, MediaRendition, PublicationCandidate, VideoAsset
+from events.models import Event, HlsPackage, MediaRendition, PublicationCandidate, VideoAsset
 from events.queries import ProtectedFieldMutationError
+from events.services.captions import converted_name
+from events.services.hls import enabled as hls_enabled
+from events.services.hls import published
+from events.services.hls_lifecycle import retire
 from events.services.licenses import revoke_licenses
 from events.slugs import writable
 
 logger = logging.getLogger("asp_api")
 MAX_MEDIA_ATTEMPTS = 3
+
+
+def queue_current(event):
+    """Historical recordings remain lazy, including during normalization backfills."""
+    if not event.publication_suppressed and event.status == Event.EventStatus.PUBLISHED and hls_enabled():
+        transaction.on_commit(partial(published, event.pk), robust=True)
 
 
 def touch(event):
@@ -32,6 +43,7 @@ def touch(event):
         event.first_eligible_at = timezone.now()
         if not event.publication_suppressed:
             PublicationCandidate.objects.get_or_create(event=event)
+            queue_current(event)
     models.Model.save(event, update_fields=["visibility_version", "first_eligible_at", "modified"])
 
 
@@ -50,6 +62,25 @@ def save_event(event, args, kwargs):
         event.refresh_from_db()
         if event.status != "PUBLISHED" or old.review_only != event.review_only:
             revoke_licenses(timezone.now(), "unpublished", event_id=event.pk)
+            retire(HlsPackage.objects.filter(asset__event_id=event.pk))
+        touch(event)
+
+
+def convert_attachment(asset, changes):
+    """Keep conversion inside the same media epoch as attachment replacement."""
+    if "captions_file" in changes:
+        changes["captions_source"] = None
+    if (caption := changes.get("captions_file")) and str(caption).lower().endswith(".srt"):
+        asset.captions_file = caption
+        changes["captions_file"] = converted_name(asset.pk, asset.captions_file)
+        changes["captions_source"] = asset.captions_file.name
+
+
+def touch_associations(events, asset, replacement):
+    """Invalidate both sides of a move and schedule the newly playable recording."""
+    for event in events:
+        if event.first_eligible_at and event.pk == asset.event_id and replacement:
+            queue_current(event)
         touch(event)
 
 
@@ -103,6 +134,7 @@ def change_asset(pk, *, expected=None, **changes):
     if not asset:
         return None
     previous = (asset.status, asset.playable_on_mobile, asset.media_version)
+    convert_attachment(asset, changes)
     moved = "event_id" in changes and changes["event_id"] != asset.event_id
     invalidate_media(asset, changes, moved)
     if "video_file" in changes or changes.get("status") == "PROCESSING":
@@ -121,10 +153,12 @@ def change_asset(pk, *, expected=None, **changes):
         request_media_work(asset, "rendition", replace=True)
     if "thumbnail" in changes and asset.thumbnail:
         request_media_work(asset, "thumbnail", replace=True)
-    for event in events:
-        if changed:
-            touch(event)
-        else:
+    if changed:
+        packages = HlsPackage.objects.filter(asset_id=pk)
+        retire(packages.exclude(media_version=asset.media_version) if asset.playable_on_mobile else packages)
+        touch_associations(events, asset, asset.playable_on_mobile)
+    else:
+        for event in events:
             models.Model.save(event, update_fields=["modified"])
     return asset
 
@@ -138,6 +172,7 @@ def delete_assets(queryset):
     queryset = VideoAsset.objects.filter(pk__in=[row.pk for row in locked])
     revoke_licenses(timezone.now(), "deleted", video_asset__in=queryset)
     retire_renditions(queryset)
+    retire(HlsPackage.objects.filter(asset__in=queryset))
     result = models.QuerySet.delete(queryset)
     for event in events:
         touch(event)
@@ -167,6 +202,10 @@ def save_asset(asset, args, kwargs):
         models.Model.save(asset, *args, **kwargs)
         if asset.thumbnail:
             request_media_work(asset, "thumbnail")
+        if asset.captions_file and asset.captions_file.name.lower().endswith(".srt"):
+            asset.captions_source = asset.captions_file.name
+            asset.captions_file = converted_name(asset.pk, asset.captions_file)
+            models.Model.save(asset, update_fields=["captions_file", "captions_source"])
     else:
         fields = kwargs.get("update_fields")
         changes = {}

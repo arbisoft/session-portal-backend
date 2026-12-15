@@ -11,6 +11,7 @@ from django.db import connection
 from django.http import JsonResponse
 
 from arbisoft_sessions_portal.celery import app
+from users.directory import age_seconds
 from users.errors import MobileError
 from users.models import PLATFORMS, MobileAppConfig
 
@@ -74,10 +75,14 @@ def health(request):
         cache.get("health-check")
         with app.connection_for_write(connect_timeout=2) as broker:
             broker.ensure_connection(max_retries=0)
-        beat = bool(cache.get("beat:heartbeat"))
+        result = {"healthy": True, "beat": bool(cache.get("beat:heartbeat"))}
+        if settings.DIRECTORY_ENABLED:
+            age = age_seconds()
+            result["directory_age_seconds"] = age
+            result["directory_stale"] = age is None or age > 86400
     except Exception:  # pylint: disable=broad-exception-caught
         return JsonResponse({"healthy": False}, status=503)
-    return JsonResponse({"healthy": True, "beat": beat})
+    return JsonResponse(result)
 
 
 def version_tuple(version):

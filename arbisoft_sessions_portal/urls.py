@@ -26,10 +26,14 @@ from django.conf import settings
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView, SpectacularRedocView
 
 from events.models import PUBLIC_MEDIA_DIRS
+from events.v1.progress import ProgressBatch, ProgressList, ProgressUpdate
 from users.config import AppConfigView, health
 
 
 urlpatterns = [
+    path("api/v1/me/progress/", ProgressList.as_view(), name="progress-list"),
+    path("api/v1/me/progress/batch/", ProgressBatch.as_view(), name="progress-batch"),
+    path("api/v1/me/progress/<int:event_id>/", ProgressUpdate.as_view(), name="progress-update"),
     path("api/v1/app-config/", AppConfigView.as_view(), name="app-config"),
     path("api/v1/health/", health, name="health"),
     path('api/schema/', SpectacularAPIView.as_view(), name='schema'),

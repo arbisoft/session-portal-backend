@@ -12,6 +12,7 @@ from events.tasks import download_google_drive_video
 class VideoAssetAdmin(admin.ModelAdmin):
     """ Custom Admin for VideoAsset model """
     form = VideoAssetForm
+    readonly_fields = ("captions_source",)
     list_display = ('title', 'event', 'status', 'duration_hh_mm_ss', 'file_size_mb', 'created')
     search_fields = ('title',)
     autocomplete_fields = ('event',)

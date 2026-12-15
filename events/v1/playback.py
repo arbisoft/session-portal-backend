@@ -11,6 +11,8 @@ from django.http import HttpResponse
 from django.utils.cache import patch_vary_headers
 
 from events.grants import caption_url, issue, safe_name, verify
+from events.services.hls import source_for
+from events.services.progress import resume
 from events.thumbnails import variant_name
 from events.v1.admission import admit, authenticate_download
 from events.v1.download_serializers import DownloadErrorSerializer
@@ -18,7 +20,7 @@ from events.v1.streaming import IgnoreClientContentNegotiation, stream_file_fiel
 from events.visibility import authorize_grant, resolve_asset
 from users.errors import MobileError
 from users.throttles import PlaybackThrottle
-from users.tokens import MobileJWTAuthentication, WebJWTAuthentication
+from users.tokens import MobileJWTAuthentication, WebJWTAuthentication, as_time
 
 logger = logging.getLogger("asp_api")
 
@@ -53,6 +55,10 @@ class PlaybackSerializer(serializers.Serializer):
     stream = serializers.DictField()
     captions = serializers.ListField()
     hls = serializers.DictField(allow_null=True)
+    resume_position_s = serializers.IntegerField(required=False)
+    revision = serializers.IntegerField(required=False)
+    origin_platform = serializers.CharField(required=False)
+    server_received_at = serializers.DateTimeField(required=False)
 
 
 class PlaybackView(APIView):
@@ -67,7 +73,11 @@ class PlaybackView(APIView):
     def get(self, request, event_slug):
         """Issue an MP4 stream and any currently available WebVTT captions."""
         asset = resolve_asset(request, event_slug)
-        path, expires = issue(request, asset, "stream", "stream/")
+        if getattr(request, "family", None):
+            path, expires = issue(request, asset, "stream", "stream/")
+        else:
+            path = f"/api/v1/events/videoasset/{asset.event.slug}/stream/"
+            expires = as_time(request.auth["exp"]) if request.auth else None
         caption = caption_url(request, asset)
         return Response(
             {
@@ -76,7 +86,8 @@ class PlaybackView(APIView):
                 "media_version": asset.media_version,
                 "duration_s": asset.duration,
                 "view_count": asset.view_count,
-                "hls": None,
+                "hls": source_for(request, asset),
+                **resume(request, asset),
                 "stream": {
                     "type": "mp4",
                     "content_type": video_playback_type(asset.video_file.name),
@@ -150,24 +161,33 @@ class MediaView(APIView):
         asset = grant or resolve_asset(request, event_slug)
         download = getattr(request, "download", None)
         field = download.rendition.source_file if self.purpose == "download" else self.file(asset, **kwargs)
-        name = safe_name(field.storage, field.name)
-        if download and not admit(request):
-            return HttpResponse(status=409)
         directory = (
             "videos" if self.purpose == "download" and download.rendition.label == "original" else self.directory
         )
+        return self.deliver(request, field, grant, directory)
+
+    def deliver(self, request, field, grant, directory):
+        """Admit licensed transfers before sending bytes or handing off to nginx."""
+        download = getattr(request, "download", None)
+        name = safe_name(field.storage, field.name)
+        if download and not admit(request):
+            return HttpResponse(status=409)
         if settings.MEDIA_SERVE_MODE == "xaccel" and request.headers.get("X-Accel-Capable") == "1":
             root = "media_cors" if grant else "media"
             response = HttpResponse(content_type=mimetypes.guess_type(name)[0] or "application/octet-stream")
             response["X-Accel-Redirect"] = f"/_protected/{root}/{directory}/{name}"
         else:
             response = stream_file_field(request, field)
-        if download and response.status_code in (200, 206):
+        if self.purpose == "caption" and response.status_code in (200, 206):
+            response["Content-Type"] = "text/vtt"
+        if (download := getattr(request, "download", None)) and response.status_code in (200, 206):
             response["Content-Disposition"] = "attachment"
-            response["Content-Type"] = "video/mp4" if self.purpose == "download" else "text/vtt"
+            if self.purpose == "download":
+                response["Content-Type"] = "video/mp4"
             if request.method == "GET":
                 logger.info(
-                    "Download admitted license=%s object=%s user=%s", download.pk, self.purpose, download.user_id
+                    "Download admitted license=%s user=%s purpose=%s status=%s",
+                    download.pk, request.user.pk, request.auth["purpose"], response.status_code,
                 )
         return response
 

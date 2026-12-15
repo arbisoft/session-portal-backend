@@ -261,6 +261,7 @@ class VideoAsset(models.Model):
         blank=True,
         validators=[validate_new_caption_file],
     )
+    captions_source = models.CharField(max_length=100, null=True, editable=False)
     file_size = models.BigIntegerField(default=0)  # in bytes
     view_count = models.PositiveIntegerField(default=0)
     objects = VideoAssetQuerySet.as_manager()
@@ -515,3 +516,86 @@ class DownloadAttempt(models.Model):
 
     def __str__(self):
         return str(self.attempt_id)
+
+
+class WatchProgress(models.Model):
+    """Canonical position for a single viewer and version of a recording."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    event = models.ForeignKey(Event, on_delete=models.CASCADE)
+    asset_id = models.PositiveBigIntegerField()
+    media_version = models.PositiveIntegerField()
+    position_s = models.PositiveIntegerField()
+    duration_s = models.PositiveIntegerField()
+    completed_at = models.DateTimeField(null=True)
+    reset_at = models.DateTimeField(null=True, blank=True)
+    revision = models.PositiveIntegerField(default=0)
+    play_session_id = models.UUIDField(null=True)
+    origin_platform = models.CharField(max_length=8)
+    server_received_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.user_id}/{self.asset_id}/{self.media_version} r{self.revision}"
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["user", "event", "asset_id", "media_version"], name="uniq_progress")
+        ]
+        indexes = [models.Index(fields=["user", "-server_received_at"])]
+
+
+class WatchProgressSession(models.Model):
+    """Preserve each play session's independent sequence floor."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    asset_id = models.PositiveBigIntegerField()
+    media_version = models.PositiveIntegerField()
+    play_session_id = models.UUIDField()
+    highest_sequence = models.PositiveBigIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.user_id}/{self.play_session_id}"
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "asset_id", "media_version", "play_session_id"], name="uniq_progress_session"
+            )
+        ]
+
+
+class ProgressMutationReceipt(models.Model):
+    """Replay exactly the committed response through the outbox retry window."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    mutation_id = models.UUIDField()
+    request_hash = models.CharField(max_length=64)
+    response_json = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    def __str__(self):
+        return f"{self.user_id}/{self.mutation_id}"
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user", "mutation_id"], name="uniq_progress_mutation")]
+
+
+class HlsPackage(models.Model):
+    """Reserve one worker slot per version and publish only a complete object inventory."""
+
+    asset = models.ForeignKey(VideoAsset, on_delete=models.SET_NULL, null=True)
+    retired_asset_id = models.PositiveBigIntegerField(null=True)
+    retired_at = models.DateTimeField(null=True, db_index=True)
+    attempts = models.PositiveIntegerField(default=0)
+    last_failed_at = models.DateTimeField(null=True)
+    media_version = models.PositiveIntegerField()
+    status = models.CharField(max_length=12, choices=MediaRendition.Status.choices, db_index=True)
+    inventory = models.JSONField(default=dict)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.asset_id or self.retired_asset_id}/{self.media_version} ({self.status})"
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["asset", "media_version"], name="uniq_hls_package")]

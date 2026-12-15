@@ -87,6 +87,9 @@ map $request_uri $route_id {
     ~^/api/v1/users/logout/([?]|$) logout;
     ~^/api/v1/users/logout/revoke/([?]|$) revoke;
     ~^/api/v1/users/me/([?]|$) profile;
+    ~^/api/v1/me/progress/([?]|$) progress;
+    ~^/api/v1/me/progress/batch/([?]|$) progress_batch;
+    ~^/api/v1/me/progress/[0-9]+/([?]|$) progress_update;
     ~^/api/v1/events/all/([?]|$) events;
     ~^/api/v1/events/tags/([?]|$) tags;
     ~^/api/v1/events/playlists/([?]|$) playlists;
@@ -94,6 +97,7 @@ map $request_uri $route_id {
     ~^/api/v1/events/videoasset/[-A-Za-z0-9_]+/([?]|$) detail;
     ~^/api/v1/events/videoasset/[-A-Za-z0-9_]+/view/([?]|$) view;
     ~^/api/v1/events/videoasset/[-A-Za-z0-9_]+/playback/([?]|$) playback;
+    ~^/api/v1/events/videoasset/[-A-Za-z0-9_]+/hls/(master[.]m3u8|v/[0-9]+[.]m3u8|s/[0-9]+/(init[.]mp4|[0-9]+[.]m4s)|sub/en[.]m3u8|sub/en/[0-9]+[.]vtt)([?]|$) hls;
     ~^/api/v1/events/videoasset/[-A-Za-z0-9_]+/stream/([?]|$) stream;
     ~^/api/v1/events/videoasset/[-A-Za-z0-9_]+/download-options/([?]|$) download_options;
     ~^/api/v1/me/downloads/([?]|$) download_issue;
@@ -107,10 +111,11 @@ map $request_uri $route_id {
 }
 map "$request_method:$route_id" $review_ok {
     default 0;
-    ~^GET:(config|profile|events|tags|playlists|recommendations|detail|playback|download_options)$ 1;
-    ~^POST:(review_login|refresh|logout|revoke|view|download_issue|download_validate|download_renew)$ 1;
+    ~^GET:(config|profile|events|tags|playlists|recommendations|detail|playback|download_options|progress)$ 1;
+    ~^POST:(review_login|refresh|logout|revoke|view|download_issue|download_validate|download_renew|progress_batch)$ 1;
     ~^DELETE:(download_delete|download_abort)$ 1;
-    ~^(GET|HEAD|OPTIONS):(stream|caption|thumbnail|download_file)$ 1;
+    ~^(GET|HEAD|OPTIONS):(stream|caption|thumbnail|download_file|hls)$ 1;
+    ~^PUT:progress_update$ 1;
 }
 map $request_uri $unsafe_path {
     default 0;
@@ -164,7 +169,7 @@ location ^~ /api/ {
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Accel-Capable "";
     proxy_pass http://asp_backend;
-    location ~ "^/api/v1/(me/downloads/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/file/|events/videoasset/[-A-Za-z0-9_]+/(stream/|captions/en[.]vtt|thumbnail/(320|640|1280)[.](webp|jpg)))$" {
+    location ~ "^/api/v1/(me/downloads/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/file/|events/videoasset/[-A-Za-z0-9_]+/(stream/|hls/[^?]+|captions/en[.]vtt|thumbnail/(320|640|1280)[.](webp|jpg)))$" {
         {% if asp_review %}
         if ($review_ok = 0) { return 404; }
         {% else %}
@@ -188,6 +193,7 @@ location ^~ /_protected/{{ location }}/ {
     internal;
     error_log /dev/null;
     alias {{ ASPB_HOST_MEDIA_ROOT }}/;
+    types { video/mp4 mp4; video/iso.segment m4s; text/vtt vtt; image/webp webp; image/jpeg jpg jpeg; image/png png; }
     disable_symlinks on;
     autoindex off;
     sendfile on;
