@@ -193,8 +193,8 @@ class MobileAppConfig(models.Model):
     """Set release gates and feature policy independently for each platform."""
 
     platform = models.CharField(max_length=10, choices=PLATFORMS, unique=True)
-    min_supported_version = models.CharField(max_length=32, default="1.0.0", validators=[version])
-    latest_version = models.CharField(max_length=32, default="1.0.0", validators=[version])
+    min_supported_version = models.CharField(max_length=32, default="0.0.0", validators=[version])
+    latest_version = models.CharField(max_length=32, default="0.0.0", validators=[version])
     store_url = models.URLField(blank=True)
     store_available = models.BooleanField(default=False)
     flags = models.JSONField(default=default_flags)

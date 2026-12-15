@@ -208,6 +208,17 @@ def test_audit_and_publication(media_storage):
     assert MediaAudit.objects.count() == 2
 
 
+@pytest.mark.parametrize("platform", ["ios", "android"])
+def test_default_config_accepts_internal_build(catalog, platform):
+    """A default policy allows 0.1.0 on a version-gated endpoint without advertising an upgrade."""
+    client, _ = catalog
+    MobileAppConfig.objects.create(platform=platform)
+    headers = {"HTTP_X_PLATFORM": platform, "HTTP_X_APP_VERSION": "0.1.0"}
+    config = client.get(f"/api/v1/app-config/?platform={platform}&version=0.1.0", **headers)
+    assert config.data["min_supported_version"] == config.data["latest_version"] == "0.0.0"
+    assert client.get(BASE + "all/", **headers).status_code == 200
+
+
 def test_config_and_exemptions():
     """Compare numeric versions while keeping configuration and sign-out available."""
     MobileAppConfig.objects.create(platform="ios", min_supported_version="1.10.0")
