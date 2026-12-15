@@ -155,12 +155,12 @@ class Register(CallerDevice):
     serializer_class = Registration
 
     @extend_schema(responses=Snapshot)
-    def get(self, request, device_id):
+    def get(self, request, **kwargs):
         """Fetch the latest version pair for an ordinary rebase."""
         return Response(devices.snapshot(request.family.device))
 
     @extend_schema(responses={200: Snapshot, 409: ErrorSerializer})
-    def put(self, request, device_id):
+    def put(self, request, **kwargs):
         """Commit or replay one immutable registration operation."""
         return Response(devices.register(request.family, self.validated(request)))
 
@@ -171,7 +171,7 @@ class Withdraw(CallerDevice):
     serializer_class = Withdrawal
 
     @extend_schema(request=Withdrawal, responses={204: None, 409: ErrorSerializer})
-    def delete(self, request, device_id):
+    def delete(self, request, **kwargs):
         """Withdraw only a matching generation."""
         devices.withdraw(request.family, self.validated(request))
         return Response(status=204)

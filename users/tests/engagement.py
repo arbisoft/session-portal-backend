@@ -5,7 +5,6 @@ import pytest
 from rest_framework.test import APIClient
 
 from django.core.cache import cache
-from django.utils import timezone
 
 from events.factories import EventFactory, VideoAssetFactory
 from events.services.eligibility import change_asset
@@ -93,9 +92,11 @@ class Phone:
     def confirm(self, seconds=3, token="shared"):
         """Return both halves of a foreground recovery without committing the PUT."""
         data = self.intent(token, recovery_id=uid())
-        recovery = dict(
-            operation_id=data["operation_id"], recovery_id=data["recovery_id"], token_hash=digest(token)
-        )
+        recovery = {
+            "operation_id": data["operation_id"],
+            "recovery_id": data["recovery_id"],
+            "token_hash": digest(token),
+        }
         body = dict(
             credentials(self.login, self.pair),
             id_token=f"{self.login['id_token']}:{seconds}:{uid()}",

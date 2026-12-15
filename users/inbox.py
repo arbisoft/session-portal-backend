@@ -60,16 +60,16 @@ def serialize(item, *, detail=False):
     """Resolve the canonical path at read time instead of trusting stored slugs."""
     slug = item.event.slug if item.event_id else None
     path = f"/videos/{slug}" if slug else None
-    result = dict(
-        id=item.pk,
-        user_seq=item.user_seq,
-        type=item.type,
-        event_id=item.event_id,
-        event_slug=slug,
-        title=item.title,
-        body=item.body,
-        read_at=item.read_at,
-    )
+    result = {
+        "id": item.pk,
+        "user_seq": item.user_seq,
+        "type": item.type,
+        "event_id": item.event_id,
+        "event_slug": slug,
+        "title": item.title,
+        "body": item.body,
+        "read_at": item.read_at,
+    }
     if detail:
         return dict(result, path=path)
     return dict(result, data={**item.data, "path": path}, created_at=item.created_at, display_at=item.display_at)

@@ -1,3 +1,4 @@
+# pylint: disable=redefined-outer-name,unused-import
 import pytest
 
 from django.utils import timezone
@@ -7,7 +8,6 @@ from users.tests.engagement import DEVICES, mobile, uid
 from users.tests.test_mobile import REFRESH, credentials, post, race
 
 pytestmark = pytest.mark.django_db(transaction=True)
-# pylint: disable=redefined-outer-name,unused-import
 
 
 def ownership():
@@ -116,7 +116,7 @@ def test_revoke_original_set_and_skip_replacement(mobile):
     ids = [item["session_id"] for item in listing]
     replaced.sign_in("two")
     url = DEVICES + "revoke-others/"
-    body = dict(operation_id=uid(), expected_session_ids=ids)
+    body = {"operation_id": uid(), "expected_session_ids": ids}
     result = caller.client.post(url, body, format="json")
     assert result.data["revoked"] == [other.sid]
     assert not other.device.push_token and PushTokenOwnership.objects.get().assignment_seq == 2
@@ -126,5 +126,5 @@ def test_revoke_original_set_and_skip_replacement(mobile):
     assert not other.family.revoked_at and not replaced.family.revoked_at
     ids.append(other.sid)
     assert caller.client.post(url, body, format="json").data["code"] == "idempotency_conflict"
-    single = dict(operation_id=uid(), expected_session_id=other.sid)
+    single = {"operation_id": uid(), "expected_session_id": other.sid}
     assert caller.client.post(other.url + "revoke/", single, format="json").data["revoked"] == [other.sid]

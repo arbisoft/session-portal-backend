@@ -31,7 +31,7 @@ def test_follow(mobile):
     client = phone.client
     for kind, obj in [("tag", tag), ("playlist", playlist), ("presenter", event.creator)]:
         url = f"{FOLLOWS}{kind}/{obj.pk}/"
-        body = dict(mutation_id=uid(), base_revision=0, following=True)
+        body = {"mutation_id": uid(), "base_revision": 0, "following": True}
         first = client.put(url, body, format="json")
         assert first.data["revision"] == 1
         changed = dict(body, following=False)
@@ -53,14 +53,19 @@ def test_preferences(mobile):
     first, other = mobile(), mobile()
     default = first.client.get(PREFS).data
     assert default["new_sessions"] and not default["show_previews"] and not NotificationPreference.objects.exists()
-    body = dict(field="new_sessions", value=False, base_revision=0, mutation_id=uid())
+    body = {"field": "new_sessions", "value": False, "base_revision": 0, "mutation_id": uid()}
     results = race(
         lambda: first.client.patch(PREFS, body, format="json"),
         lambda: other.client.patch(PREFS, dict(body, mutation_id=uid()), format="json"),
     )
     assert sorted(r.status_code for r in results) == [200, 409]
     assert next(r for r in results if r.status_code == 409).data["value"] is False
-    quiet = dict(field="quiet_hours", value={"start": "22:00", "end": "07:30"}, base_revision=0, mutation_id=uid())
+    quiet = {
+        "field": "quiet_hours",
+        "value": {"start": "22:00", "end": "07:30"},
+        "base_revision": 0,
+        "mutation_id": uid(),
+    }
     patch = first.client.patch
     assert patch(PREFS, quiet, format="json").data["revision"] == 1
     assert patch(PREFS, dict(quiet, value=None), format="json").data["code"] == "idempotency_conflict"

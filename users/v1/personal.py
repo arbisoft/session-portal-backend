@@ -33,13 +33,13 @@ class PersonalView(GenericAPIView):
         if not getattr(request, "family", None):
             raise MobileError("token_invalid")
 
+    def finalize_response(self, *args, **kwargs):
+        response = super().finalize_response(*args, **kwargs)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
     def validated(self, request):
         """Validate the submitted mutation against its route schema."""
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         return serializer.validated_data
-
-    def finalize_response(self, *args, **kwargs):
-        response = super().finalize_response(*args, **kwargs)
-        response["Cache-Control"] = "private, no-store"
-        return response

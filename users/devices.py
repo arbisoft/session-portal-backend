@@ -38,17 +38,17 @@ def devices_for(caller):
     """Present installation metadata without credentials or delivery addresses."""
     rows = active_families(timezone.now()).filter(user_id=caller.user_id).select_related("device")
     return [
-        dict(
-            device_id=row.device_id,
-            session_id=row.pk,
-            current=row.pk == caller.pk,
-            platform=row.device.platform,
-            model=row.device.model,
-            app_version=row.device.app_version,
-            os_version=row.device.os_version,
-            last_seen_at=max(row.last_seen_at or row.created, row.device.last_seen_at),
-            session_started_at=row.created,
-        )
+        {
+            "device_id": row.device_id,
+            "session_id": row.pk,
+            "current": row.pk == caller.pk,
+            "platform": row.device.platform,
+            "model": row.device.model,
+            "app_version": row.device.app_version,
+            "os_version": row.device.os_version,
+            "last_seen_at": max(row.last_seen_at or row.created, row.device.last_seen_at),
+            "session_started_at": row.created,
+        }
         for row in rows.order_by("-created", "pk")
     ]
 
@@ -192,7 +192,7 @@ def assign(device, prior, data, counters, now):
 def save_registration(device, prior, data):
     """Record the complete intent and its replay response in one transaction."""
     family = device.active_session
-    lookup = dict(user_id=family.user_id, device=device, operation_id=data["operation_id"])
+    lookup = {"user_id": family.user_id, "device": device, "operation_id": data["operation_id"]}
     request_hash = fingerprint(**data)
     receipt = DeviceRegistrationReceipt.objects.filter(**lookup).first()
     if receipt:
@@ -258,7 +258,7 @@ def withdraw(caller, data):
 def revoke(caller, operation_id, expected, device_id=None):
     """Never expand a confirmed set, even if a new family now occupies the installation."""
     ids = sorted({str(value) for value in expected})
-    key = dict(user_id=caller.user_id, operation_id=operation_id)
+    key = {"user_id": caller.user_id, "operation_id": operation_id}
     advisory_lock("device-revoke", f"{caller.user_id}/{operation_id}")
     request_hash = fingerprint(route=device_id or "others", expected_session_ids=ids)
     receipt = DeviceRevokeReceipt.objects.filter(**key).first()

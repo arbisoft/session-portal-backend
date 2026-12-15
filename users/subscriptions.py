@@ -53,13 +53,13 @@ def follows(user):
         for kind in TARGETS
     }
     return [
-        dict(
-            type=row.target_type,
-            id=row.target_id,
-            name=names[row.target_type][row.target_id],
-            following=row.following,
-            revision=row.revision,
-        )
+        {
+            "type": row.target_type,
+            "id": row.target_id,
+            "name": names[row.target_type][row.target_id],
+            "following": row.following,
+            "revision": row.revision,
+        }
         for row in rows
         if row.target_id in names[row.target_type]
     ]
@@ -70,7 +70,7 @@ def change_follow(user, target, data):
     kind, pk = target
     if kind not in TARGETS or not 0 < pk < 2**63 or pk not in target_names(user, kind, [pk]):
         raise MobileError("follow_target_not_found", 404)
-    key = dict(user=user, target_type=kind, target_id=pk)
+    key = {"user": user, "target_type": kind, "target_id": pk}
     state = FollowState.objects.select_for_update().filter(**key).first()
     if not state:
         floor = FollowFloor.objects.filter(**key).first()
@@ -110,7 +110,7 @@ def mutate(user, data, target=None):
     """Serialize the receipt namespace as well as the desired-state update."""
     scope = "follow" if target else "prefs"
     label = f"{target[0]}:{target[1]}" if target else data["field"]
-    key = dict(user=user, scope=scope, mutation_id=data["mutation_id"])
+    key = {"user": user, "scope": scope, "mutation_id": data["mutation_id"]}
     advisory_lock(scope, user.pk)
     request_hash = fingerprint(target=label, **data)
     receipt = MutationReceipt.objects.filter(**key).first()
