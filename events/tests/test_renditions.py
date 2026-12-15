@@ -71,8 +71,14 @@ def test_generate_and_retire(source, django_capture_on_commit_callbacks):
         generate_renditions(asset.pk, asset.media_version)
         hashing.assert_not_called()
     copy = Path(rows.get(label="720p").file.path)
+    fields = ("pk", "file", "size_bytes", "sha256")
+    expected = set(rows.values_list(*fields))
+    updated = change_asset(asset.pk, captions_file="new.vtt")
+    assert updated.media_version == asset.media_version + 1
+    carried = rows.filter(status="READY", media_version=updated.media_version)
+    assert set(carried.values_list(*fields)) == expected and copy.exists()
     with django_capture_on_commit_callbacks(execute=True):
-        change_asset(asset.pk, captions_file="new.vtt")
+        change_asset(asset.pk, video_file="replacement.mp4")
         assert rows.filter(status="RETIRED").count() == 3 and copy.exists()
     assert not copy.exists() and Path(asset.video_file.path).exists()
     generate_renditions(asset.pk, asset.media_version)
@@ -175,5 +181,6 @@ def test_replace_during_conversion(source):
         patch("events.renditions.encode_variant", side_effect=replace),
     ):
         generate_renditions(asset.pk, asset.media_version)
-    assert asset.renditions.filter(status="RETIRED").count() == 2
+    assert asset.renditions.get(status="RETIRED").label == "540p"
+    assert asset.renditions.get(status="READY").media_version == asset.media_version + 1
     assert not list(Path(MediaRendition.file.field.storage.location).glob("*.mp4"))

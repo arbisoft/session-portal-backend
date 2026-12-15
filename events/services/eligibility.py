@@ -47,9 +47,11 @@ def save_event(event, args, kwargs):
         touch(event)
 
 
-def retire_renditions(assets) -> None:
+def retire_renditions(assets, *, keep_version: int | None = None) -> None:
     """Retire in the revocation transaction and unlink only owned copies after commit."""
     rows = MediaRendition.objects.filter(video_asset__in=assets).exclude(status="RETIRED")
+    if keep_version is not None:
+        rows = rows.exclude(media_version=keep_version)
     if rows.update(status="RETIRED", modified=timezone.now()):
         transaction.on_commit(clean_retired, robust=True)
 
@@ -106,8 +108,12 @@ def change_asset(pk, *, expected=None, **changes):
     elif changes.get("playable_on_mobile") is False or changes.get("status", "READY") != "READY":
         revoke_licenses(timezone.now(), "not_supported", video_asset_id=pk)
     if (moved and changes["event_id"] is not None) or "video_file" in changes or "captions_file" in changes:
-        retire_renditions([asset])
+        if not moved and "video_file" not in changes:
+            asset.renditions.filter(kind="mp4", media_version=asset.media_version, status="READY").update(
+                media_version=asset.media_version + 1, modified=timezone.now()
+            )
         asset.media_version += 1
+        retire_renditions([asset], keep_version=asset.media_version)
     if "video_file" in changes or changes.get("status") == "PROCESSING":
         changes["conversion_started_at"] = None
     if "video_file" in changes and "playable_on_mobile" not in changes:
