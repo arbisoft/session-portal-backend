@@ -362,6 +362,8 @@ SPECTACULAR_SETTINGS = {
     }
 }
 
+if PUSH_DELIVERY_ENABLED and not os.getenv('ORIGIN_ID'):
+    raise ValueError('ORIGIN_ID is required when push delivery is enabled')
 ORIGIN_ID = 'review' if REVIEW_ENVIRONMENT else os.getenv('ORIGIN_ID', 'staff-staging')
 if ORIGIN_ID not in (('review',) if REVIEW_ENVIRONMENT else ('staff-prod', 'staff-staging')):
     raise ValueError('Invalid mobile push origin')
