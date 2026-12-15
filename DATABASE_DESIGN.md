@@ -83,11 +83,6 @@ erDiagram
         int disabled
     }
 
-    DownloadAttempt {
-        uuid attempt_id PK
-        datetime expires_at
-    }
-
     auth_User {
         int id PK
         string username

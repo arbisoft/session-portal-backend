@@ -482,6 +482,9 @@ class WatchProgress(models.Model):
     origin_platform = models.CharField(max_length=8)
     server_received_at = models.DateTimeField(auto_now=True)
 
+    def __str__(self):
+        return f"{self.user_id}/{self.asset_id}/{self.media_version} r{self.revision}"
+
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=["user", "event", "asset_id", "media_version"], name="uniq_progress")
@@ -498,6 +501,9 @@ class WatchProgressSession(models.Model):
     play_session_id = models.UUIDField()
     highest_sequence = models.PositiveBigIntegerField(default=0)
     updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.user_id}/{self.play_session_id}"
 
     class Meta:
         constraints = [
@@ -516,6 +522,9 @@ class ProgressMutationReceipt(models.Model):
     response_json = models.JSONField()
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
+    def __str__(self):
+        return f"{self.user_id}/{self.mutation_id}"
+
     class Meta:
         constraints = [models.UniqueConstraint(fields=["user", "mutation_id"], name="uniq_progress_mutation")]
 
@@ -529,18 +538,8 @@ class HlsPackage(models.Model):
     inventory = models.JSONField(default=dict)
     updated_at = models.DateTimeField(auto_now=True)
 
+    def __str__(self):
+        return f"{self.asset_id}/{self.media_version} ({self.status})"
+
     class Meta:
         constraints = [models.UniqueConstraint(fields=["asset", "media_version"], name="uniq_hls_package")]
-
-
-class DownloadAttempt(models.Model):
-    """One admission across media objects, servers and transparent transport retries."""
-
-    attempt_id = models.UUIDField(primary_key=True)
-    expires_at = models.DateTimeField(db_index=True)
-
-    class Meta:
-        db_table = "download_attempt"
-
-    def __str__(self):
-        return str(self.attempt_id)

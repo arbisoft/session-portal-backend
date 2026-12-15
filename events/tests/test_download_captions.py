@@ -1,4 +1,4 @@
-"""Offline caption grants share licence checks and the cellular attempt ledger."""
+"""Offline caption grants share licence checks and first-byte auditing."""
 
 # pylint: disable=redefined-outer-name,unused-import
 import hashlib
@@ -13,15 +13,13 @@ from django.core.files.storage import FileSystemStorage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
 
-from events.models import DownloadAttempt, DownloadLicense, MediaRendition, VideoAsset
-from events.services.captions import download_captions
+from events.grants import issue
+from events.models import DownloadLicense, MediaRendition, VideoAsset
 from events.services.eligibility import change_asset
-from events.tasks import prune_download_attempts
 from events.tests.test_captions import SRT
 from events.tests.test_mobile import catalog
 from events.tests.test_video_stream import body
 from users.models import DeviceSession
-from users.tests.test_mobile import race
 
 pytestmark = pytest.mark.django_db
 
@@ -60,20 +58,19 @@ def licensed(catalog, tmp_path, monkeypatch):
     request = APIRequestFactory().post("/api/v1/me/downloads/")
     request.user = family.user
     request.family = family
-    (track,) = download_captions(request, row)
-    return track, row
+    url, _ = issue(request, asset, "download_caption", "captions/en.vtt", license_row=row)
+    return url, row
 
 
 def test_download_track(licensed, settings):
-    """Metadata covers exactly the licensed bytes. URLs expire independently of offline rights."""
-    track, row = licensed
-    url = track["url"]
+    """Serve the converted track. URLs expire independently of offline rights."""
+    url, row = licensed
     receiver = APIClient()
-    assert "?dt=" in url and track["label"] == "English"
+    assert "?dt=" in url
     response = receiver.get(url)
     assert response["Content-Disposition"] == "attachment" and response["Content-Type"] == "text/vtt"
     data = body(response)
-    assert len(data) == track["size_bytes"] and hashlib.sha256(data).hexdigest() == track["sha256"]
+    assert data.startswith(b"WEBVTT") and data == row.video_asset.captions_file.read()
     assert receiver.get(url + "&st=x").status_code == 401
     assert receiver.get(url.replace("en.vtt", "fr.vtt")).status_code == 401
     assert receiver.get(url.replace("?dt=", "?st=")).status_code == 401
@@ -87,36 +84,21 @@ def test_download_track(licensed, settings):
     assert denied.status_code == 410 and denied.data["code"] == "media_changed"
 
 
-def test_attempt_and_revocation(licensed):
-    """Spend on admission including a 412, never on malformed ranges or revoked rights."""
-    track, row = licensed
+def test_first_byte_audit(licensed):
+    """Only admitted GETs generate an audit entry, without the signed URL."""
+    url, row = licensed
     receiver = APIClient()
-    url = track["url"]
-    continuation = url + f"&attempt={uuid.uuid4()}&offset=4"
-    assert receiver.get(continuation).status_code == 400
-    assert receiver.get(continuation, HTTP_RANGE="bytes=4-").status_code == 400
-    assert receiver.get(continuation, HTTP_RANGE="bytes=4-", HTTP_IF_MATCH='"stale"').status_code == 412
-    denied = receiver.get(continuation, HTTP_RANGE="bytes=4-", HTTP_IF_MATCH='"stale"')
-    assert denied.status_code == 409 and not denied.content
-    row.deleted_at = timezone.now()
-    row.save()
-    assert receiver.get(url).data["code"] == "license_revoked"
-    prune_download_attempts()
-    assert DownloadAttempt.objects.count() == 1
-    DownloadAttempt.objects.update(expires_at=timezone.now() - timedelta(days=2))
-    prune_download_attempts()
-    assert not DownloadAttempt.objects.exists()
-
-
-@pytest.mark.django_db(transaction=True)
-def test_racing_attempt(licensed):
-    """Concurrent identical URLs admit exactly one body."""
-    track, _ = licensed
-    url = track["url"] + f"&attempt={uuid.uuid4()}&offset=0"
-
-    def get():
-        response = APIClient().get(url)
-        response.close()
-        return response.status_code
-
-    assert sorted(race(get, get)) == [200, 409]
+    with patch("events.v1.playback.logger.info") as audit:
+        assert receiver.head(url).status_code == 200
+        assert receiver.get(url, HTTP_IF_MATCH='"stale"').status_code == 412
+        assert receiver.get(url + f"&attempt={uuid.uuid4()}&offset=0").status_code == 401
+        audit.assert_not_called()
+        assert body(receiver.get(url, HTTP_RANGE="bytes=0-3")) == b"WEBV"
+        audit.assert_called_once_with(
+            "Download admitted license=%s user=%s purpose=%s status=%s",
+            row.pk, row.user_id, "download_caption", 206,
+        )
+        row.deleted_at = timezone.now()
+        row.save()
+        assert receiver.get(url).data["code"] == "license_revoked"
+        audit.assert_called_once()

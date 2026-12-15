@@ -23,16 +23,6 @@ def available(row: MediaRendition) -> bool:
         return False
 
 
-def caption_field(asset: VideoAsset):
-    """Only the normalized WebVTT track can be licensed."""
-    field = asset.captions_file
-    if field and field.name.lower().endswith(".vtt"):
-        safe_name(field.storage, field.name)
-        if field.storage.exists(field.name):
-            return field
-    return None
-
-
 def variants(asset: VideoAsset):
     """Filter against the same certified version on options and issue."""
     return asset.renditions.filter(kind="mp4", media_version=asset.media_version, status="READY").order_by(

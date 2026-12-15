@@ -1,6 +1,5 @@
 """Convert bounded SubRip attachments without overwriting previously signed objects."""
 
-from hashlib import file_digest
 from io import BytesIO
 from uuid import uuid4
 
@@ -10,9 +9,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 
-from events.grants import issue, safe_name
-from events.services.downloads import caption_field, require_live
-from users.errors import MobileError
+from events.grants import safe_name
 
 
 def srt_to_vtt(source):
@@ -41,27 +38,3 @@ def converted_name(asset_id, field):
     if storage.exists(name):
         name = f"{asset_id}/{uuid4().hex}/en.vtt"
     return storage.save(name, ContentFile(payload))
-
-
-def download_captions(request, license_row):
-    """Build licence issue and renewal metadata for the exact converted track."""
-    family = getattr(request, "family", None)
-    if not family or family.pk != license_row.session_id or request.user.pk != license_row.user_id:
-        raise MobileError("license_revoked", 410)
-    require_live(license_row)
-    asset = license_row.video_asset
-    field = caption_field(asset)
-    if not field:
-        return []
-    path, _ = issue(request, asset, "download_caption", "captions/en.vtt", license_row=license_row)
-    with field.storage.open(field.name, "rb") as cues:
-        digest = file_digest(cues, "sha256").hexdigest()
-    return [
-        {
-            "lang": "en",
-            "label": "English",
-            "size_bytes": field.size,
-            "sha256": digest,
-            "url": settings.PUBLIC_API_ORIGIN + path,
-        }
-    ]

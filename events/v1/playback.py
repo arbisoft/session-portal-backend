@@ -1,3 +1,4 @@
+import logging
 import mimetypes
 
 from drf_spectacular.utils import OpenApiTypes, extend_schema
@@ -11,12 +12,14 @@ from django.http import HttpResponse
 from events.grants import caption_url, issue, safe_name, verify
 from events.services.hls import source_for
 from events.services.progress import resume
-from events.v1.admission import admit, authenticate_download
+from events.v1.admission import authenticate_download
 from events.v1.streaming import IgnoreClientContentNegotiation, stream_file_field, video_playback_type
 from events.visibility import authorize_grant, resolve_asset
 from users.errors import MobileError
 from users.throttles import PlaybackThrottle
 from users.tokens import MobileJWTAuthentication, WebJWTAuthentication
+
+logger = logging.getLogger("asp_api")
 
 
 class PlaybackSerializer(serializers.Serializer):
@@ -136,8 +139,6 @@ class MediaView(APIView):
     def deliver(self, request, field, grant):
         """Send one storage object through the shared range and accelerator paths."""
         name = safe_name(field.storage, field.name)
-        if getattr(request, "download", None) and not admit(request):
-            return HttpResponse(status=409)
         if settings.MEDIA_SERVE_MODE == "xaccel" and request.headers.get("X-Accel-Capable") == "1":
             root = "media_cors" if grant else "media"
             response = HttpResponse(content_type=mimetypes.guess_type(name)[0] or "application/octet-stream")
@@ -146,8 +147,13 @@ class MediaView(APIView):
             response = stream_file_field(request, field)
         if self.purpose == "caption" and response.status_code in (200, 206):
             response["Content-Type"] = "text/vtt"
-            if getattr(request, "download", None):
-                response["Content-Disposition"] = "attachment"
+        if (download := getattr(request, "download", None)) and response.status_code in (200, 206):
+            response["Content-Disposition"] = "attachment"
+            if request.method == "GET":
+                logger.info(
+                    "Download admitted license=%s user=%s purpose=%s status=%s",
+                    download.pk, request.user.pk, request.auth["purpose"], response.status_code,
+                )
         return response
 
     def finalize_response(self, *args, **kwargs):
