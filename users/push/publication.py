@@ -10,7 +10,6 @@ from events.models import Event, PublicationCandidate
 from events.services.eligibility import publication_targets
 from events.visibility import playable_assets, visible_events_for
 from users.devices import active_families
-from users.inbox import insert_notifications
 from users.models import (
     REVIEWERS,
     FollowState,
@@ -153,7 +152,8 @@ def recipient_batch(dispatch):
     users = list(recipients(dispatch)[:BATCH_SIZE])
     if users:
         reasons = reasons_for(users, dispatch.targets)
-        insert_notifications([make_notice(user, dispatch.event, dispatch, reasons.get(user.pk)) for user in users])
+        notices = [make_notice(user, dispatch.event, dispatch, reasons.get(user.pk)) for user in users]
+        Notification.objects.insert_sequenced(notices)
         dispatch.recipient_cursor = users[-1].pk
     if len(users) < BATCH_SIZE:
         dispatch.state = NotificationDispatch.State.RECIPIENTS if enabled() else NotificationDispatch.State.DONE
@@ -257,6 +257,6 @@ def send_test(user, event):
     ):
         return False
     notice = make_notice(user, event)
-    insert_notifications([notice])
+    Notification.objects.insert_sequenced([notice])
     schedule([notice])
     return True

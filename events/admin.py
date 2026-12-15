@@ -7,6 +7,7 @@ from events.forms import EventAdminForm, EventPresenterForm, VideoAssetForm
 from events.models import Event, EventPresenter, Playlist, PublicationCandidate, Tag, UploadSession, VideoAsset
 from events.services.eligibility import change_asset, publication_targets
 from events.tasks import download_google_drive_video
+from users.push.publication import send_test
 
 
 class VideoAssetAdmin(admin.ModelAdmin):
@@ -60,8 +61,6 @@ class EventAdmin(admin.ModelAdmin):
     @admin.action(description="Send test notification to me")
     def send_test_notification(self, request, queryset):
         """Only the requesting staff user receives test alerts."""
-        from users.push.publication import send_test  # pylint: disable=import-outside-toplevel
-
         count = sum(send_test(request.user, event) for event in queryset)
         self.message_user(request, f"Created {count} personal test notifications.")
 

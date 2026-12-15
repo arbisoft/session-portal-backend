@@ -22,40 +22,6 @@ def unread(user, client="mobile"):
     return visible_rows(user, client).filter(read_at=None).count()
 
 
-def lock_inboxes(ids):
-    """Create missing allocators and acquire all recipient locks in the same order."""
-    ordered = sorted(set(ids))
-    UserInboxState.objects.bulk_create([UserInboxState(user_id=pk) for pk in ordered], ignore_conflicts=True)
-    return {
-        state.pk: state
-        for state in UserInboxState.objects.select_for_update().filter(pk__in=ordered).order_by("pk")
-    }
-
-
-@transaction.atomic
-def insert_notifications(items):
-    """Allocate one sequence per recipient using database time after acquiring the locks."""
-    if not items:
-        return
-    by_user = {item.user_id: item for item in items}
-    if len(by_user) != len(items):
-        raise ValueError("Only one notification per recipient in a dispatch batch")
-    lock_inboxes(by_user)
-    with connection.cursor() as cursor:
-        cursor.execute(
-            """
-            UPDATE inbox_userinboxstate
-            SET last_seq = last_seq + 1, last_display_at = GREATEST(last_display_at, clock_timestamp())
-            WHERE user_id = ANY(%s) RETURNING user_id, last_seq, last_display_at
-        """,
-            [list(by_user)],
-        )
-        for user_id, seq, display in cursor.fetchall():
-            by_user[user_id].user_seq = seq
-            by_user[user_id].display_at = display
-    Notification.objects.bulk_create(items)
-
-
 def serialize(item, *, detail=False):
     """Resolve the canonical path at read time instead of trusting stored slugs."""
     slug = item.event.slug if item.event_id else None
@@ -120,7 +86,7 @@ def page(caller, cursor):
 @transaction.atomic
 def mark_read(user, data):
     """Clamp bulk reads to the captured head, and never advance a watermark for ID reads."""
-    state = lock_inboxes([user.pk])[user.pk]
+    state = Notification.objects.lock_inboxes([user.pk])[user.pk]
     if "ids" in data:
         rows = visible_rows(user).filter(pk__in=data["ids"])
     else:

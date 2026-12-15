@@ -83,7 +83,7 @@ def test_preferences(mobile):
 def notify(user, event):
     """Commit a single notification and return its database identity."""
     item = Notification(user=user, event=event, type="new_session", title=event.title)
-    inbox.insert_notifications([item])
+    Notification.objects.insert_sequenced([item])
     return item
 
 

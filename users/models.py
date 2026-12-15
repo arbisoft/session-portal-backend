@@ -3,7 +3,7 @@ import uuid
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
-from django.db import models
+from django.db import connection, models, transaction
 from django.db.models import Q
 
 User = get_user_model()
@@ -221,6 +221,42 @@ class MobileAppConfig(models.Model):
             raise ValidationError({"flags": "HLS is unavailable before 1.1."})
 
 
+class NotificationManager(models.Manager):
+    """Serialize inbox inserts and bulk reads on the same recipient locks."""
+
+    def lock_inboxes(self, ids) -> dict:
+        """Create missing allocators and acquire all recipient locks in the same order."""
+        ordered = sorted(set(ids))
+        UserInboxState.objects.bulk_create([UserInboxState(user_id=pk) for pk in ordered], ignore_conflicts=True)
+        return {
+            state.pk: state
+            for state in UserInboxState.objects.select_for_update().filter(pk__in=ordered).order_by("pk")
+        }
+
+    @transaction.atomic
+    def insert_sequenced(self, items: list) -> None:
+        """Allocate one sequence per recipient using database time after acquiring the locks."""
+        if not items:
+            return
+        by_user = {item.user_id: item for item in items}
+        if len(by_user) != len(items):
+            raise ValueError("Only one notification per recipient in a dispatch batch")
+        self.lock_inboxes(by_user)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE inbox_userinboxstate
+                SET last_seq = last_seq + 1, last_display_at = GREATEST(last_display_at, clock_timestamp())
+                WHERE user_id = ANY(%s) RETURNING user_id, last_seq, last_display_at
+            """,
+                [list(by_user)],
+            )
+            for user_id, seq, display in cursor.fetchall():
+                by_user[user_id].user_seq = seq
+                by_user[user_id].display_at = display
+        self.bulk_create(items)
+
+
 class Notification(models.Model):
     """Inbox rows counted by the current-user endpoint."""
 
@@ -238,13 +274,7 @@ class Notification(models.Model):
     display_at = models.DateTimeField()
     user_seq = models.PositiveBigIntegerField()
 
-    def save(self, *args, **kwargs):
-        if self._state.adding:  # pylint: disable=protected-access
-            from users.inbox import insert_notifications  # pylint: disable=import-outside-toplevel,cyclic-import
-
-            insert_notifications([self])
-            return
-        super().save(*args, **kwargs)
+    objects = NotificationManager()
 
     class Meta:
         indexes = [models.Index(fields=["user"], condition=Q(read_at__isnull=True), name="notif_unread")]
