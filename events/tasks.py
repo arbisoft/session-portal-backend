@@ -160,6 +160,10 @@ def normalise_upload(pk: int) -> None:
     asset = VideoAsset.objects.filter(pk=pk, status="PROCESSING").first()
     if not asset or not asset.video_file:
         return
+    if asset.conversion_started_at is None:
+        VideoAsset.objects.filter(
+            pk=pk, status="PROCESSING", media_version=asset.media_version, conversion_started_at=None,
+        ).update(conversion_started_at=timezone.now())
     with conversion_claim(asset.video_file.path) as claimed:
         if not claimed:
             return
@@ -172,12 +176,15 @@ def normalise_upload(pk: int) -> None:
 
 @shared_task
 def fail_stale_uploads() -> int:
-    """Settle lost deliveries and exhausted retries after the conversion timeout plus an hour of grace."""
+    """Settle interrupted conversions and exhausted retries after the conversion timeout plus an hour of grace."""
     cutoff = timezone.now() - timedelta(seconds=settings.VIDEO_TRANSCODE_TIMEOUT_SECONDS, hours=1)
-    stale = VideoAsset.objects.filter(status="PROCESSING", modified__lte=cutoff)
+    stale = VideoAsset.objects.filter(status="PROCESSING", conversion_started_at__lte=cutoff)
     failed = 0
     for asset in stale.iterator():
-        expected = {"status": "PROCESSING", "media_version": asset.media_version, "modified": asset.modified}
+        expected = {
+            "status": "PROCESSING", "media_version": asset.media_version,
+            "conversion_started_at": asset.conversion_started_at,
+        }
         try:
             with conversion_claim(asset.video_file.path if asset.video_file else None) as claimed:
                 if claimed and change_asset(asset.pk, expected=expected, status="FAILED"):

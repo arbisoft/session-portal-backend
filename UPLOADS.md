@@ -4,7 +4,7 @@ Staff upload large videos (default limit 20 GiB) in small chunks. Progress is st
 
 The older single-request upload is the same `POST /api/v1/events/videoassets/` with a `multipart/form-data` body. It returns a `PROCESSING` asset. The media worker settles it as `READY` or `FAILED` after commit. Only READY assets can be attached. A JSON body on that endpoint creates a resumable session instead.
 
-Admin uploads, multipart uploads and completed Drive downloads share the `media` queue. The worker acknowledges after processing, requests redelivery on worker loss and retries database or storage exceptions up to three times with backoff. A source file lock prevents concurrent conversions. Every hour, Celery beat schedules `fail_stale_uploads` to mark unclaimed `PROCESSING` assets as `FAILED` after `VIDEO_TRANSCODE_TIMEOUT_SECONDS` plus one hour since the last modification (six hours by default). Monitor queue age because this window includes time waiting for a worker.
+Admin uploads, multipart uploads and completed Drive downloads share the `media` queue. The worker acknowledges after processing, requests redelivery on worker loss and retries database or storage exceptions up to three times with backoff. A source file lock prevents concurrent conversions. Every hour, Celery beat schedules `fail_stale_uploads` to mark unclaimed `PROCESSING` assets as `FAILED` after `VIDEO_TRANSCODE_TIMEOUT_SECONDS` plus one hour from the first worker attempt (six hours by default). Retries keep that timestamp. A replacement starts with a fresh window. Queue wait, including a backfill backlog, never counts. Monitor queued uploads separately and re-dispatch any lost before the first worker attempt.
 
 ## Protocol
 

@@ -69,6 +69,8 @@ def change_asset(pk, *, expected=None, **changes):
         revoke_licenses(timezone.now(), "not_supported", video_asset_id=pk)
     if (moved and changes["event_id"] is not None) or "video_file" in changes or "captions_file" in changes:
         asset.media_version += 1
+    if "video_file" in changes or changes.get("status") == "PROCESSING":
+        changes["conversion_started_at"] = None
     if "video_file" in changes and "playable_on_mobile" not in changes:
         asset.playable_on_mobile = False
     for field, value in changes.items():

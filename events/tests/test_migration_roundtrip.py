@@ -20,7 +20,7 @@ def migrate(*targets):
 @pytest.mark.skipif(os.getenv("TEST_USE_MIGRATIONS") != "1", reason="Requires the real migration chain")
 @pytest.mark.django_db(transaction=True)
 def test_historical_slug_roundtrip():
-    """A populated 0022 database can roll back past the claims table and migrate again."""
+    """A populated database at the latest migration can roll back past the claims table and migrate again."""
     old = migrate("events", "0017")
     try:
         owner = old.get_model("auth", "User").objects.create(username="fixture")

@@ -254,6 +254,7 @@ class VideoAsset(models.Model):
         storage=thumbnail_storage, upload_to=unguessable_upload_name, null=True, blank=True
     )
     status = models.CharField(max_length=20, choices=VideoStatus.choices)
+    conversion_started_at = models.DateTimeField(null=True, editable=False)
     captions_file = models.FileField(
         storage=captions_storage,
         null=True,

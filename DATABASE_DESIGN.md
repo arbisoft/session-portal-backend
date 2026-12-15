@@ -74,6 +74,7 @@ erDiagram
         integer duration "seconds"
         string thumbnail "nullable"
         string status
+        datetime conversion_started_at "nullable"
         string captions_file "nullable"
         bigint file_size "bytes"
         integer view_count

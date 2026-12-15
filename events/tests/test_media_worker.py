@@ -129,7 +129,26 @@ def test_superseded_upload_discards_only_its_poster(media_storage, supplied):
 def age_upload(asset, settings):
     """Put a delivery past the sweep deadline without slowing down the test."""
     stale = timezone.now() - timedelta(seconds=settings.VIDEO_TRANSCODE_TIMEOUT_SECONDS, hours=2)
-    VideoAsset.objects.filter(pk=asset.pk).update(modified=stale)
+    VideoAsset.objects.filter(pk=asset.pk).update(conversion_started_at=stale)
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("media_storage")
+def test_queue_wait_does_not_age_conversion(settings):
+    """Even a day behind the backfill leaves the whole processing window available."""
+    asset = VideoAssetFactory(video_file=SimpleUploadedFile("source.mp4", b"video"))
+    VideoAsset.objects.filter(pk=asset.pk).update(modified=timezone.now() - timedelta(days=1))
+    assert fail_stale_uploads() == 0
+    start = timezone.now()
+    with patch("events.tasks.ingest_source"):
+        normalise_upload(asset.pk)
+    asset.refresh_from_db()
+    assert asset.conversion_started_at >= start
+    assert fail_stale_uploads() == 0
+    age_upload(asset, settings)
+    change_asset(asset.pk, video_file="replacement.mp4")
+    asset.refresh_from_db()
+    assert asset.conversion_started_at is None and fail_stale_uploads() == 0
 
 
 @pytest.mark.django_db
