@@ -12,7 +12,7 @@ from users.review import authenticate_reviewer, check_backoff, prefix_key
 from users.rotation import logout, use_refresh
 from users.sessions import login
 from users.throttles import LoginThrottle, RefreshThrottle, ReviewThrottle, RevokeThrottle
-from users.tokens import read_refresh
+from users.tokens import read_refresh, request_refresh
 from users.v1.serializers import (
     CurrentUserSerializer,
     GoogleLoginSerializer,
@@ -131,8 +131,9 @@ class Refresh(ProofView):
     def process(self, request, reattest=False):
         # A stale refresh must revoke its family even if the accompanying proof is malformed.
         """Commit any denial side effects before raising the API error."""
+        payload = request_refresh(request)
         data = request.data if reattest else self.validated(request)
-        result = use_refresh(request.refresh, data, request.headers.get("X-Device-Id"), reattest=reattest)
+        result = use_refresh(payload, data, request.headers.get("X-Device-Id"), reattest=reattest)
         if isinstance(result, MobileError):
             raise result
         return Response(result, status=204 if reattest else 200)

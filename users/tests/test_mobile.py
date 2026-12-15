@@ -440,3 +440,49 @@ def test_reattest_rejects_stale_credential_before_missing_proof(session):
     DeviceSession.objects.update(previous_grace_until=timezone.now())
     assert post("reattest/", original, did).data["code"] == "token_reused"
     assert DeviceSession.objects.get().revoke_reason == "reuse"
+
+
+@pytest.mark.parametrize("disabled", ["view", "rate"])
+def test_refresh_without_throttle(session, monkeypatch, disabled):
+    """Proof validation and rotation work independently of the rate limiter."""
+    data, pair, did = session
+    if disabled == "view":
+        monkeypatch.setattr("users.v1.mobile.Refresh.throttle_classes", [])
+    else:
+        monkeypatch.setattr("users.throttles.RefreshThrottle.THROTTLE_RATES", {})
+    body = credentials(data, pair)
+    assert post("reattest/", dict(body, id_token="one:fresh"), did).status_code == 204
+    assert post(REFRESH, dict(body, refresh="invalid"), did).status_code == 401
+    assert post(REFRESH, body, did).status_code == 200
+
+
+def test_device_uuid_header(session):
+    """Both bearer and body credential endpoints compare UUID values."""
+    data, pair, did = session
+    assert access(pair, "broken").status_code == 401
+    assert post(REFRESH, credentials(data, pair), "broken").status_code == 401
+    assert access(pair, did.upper()).status_code == 200
+    assert post(REFRESH, credentials(data, pair), did.upper()).status_code == 200
+
+
+def test_offline_logout_unknown_id(session):
+    """A missing family and an incorrect capability yield identical denials."""
+    _, pair, did = session
+    invalid = {"session_id": pair["session_id"], "revoke_credential": "bad"}
+    known = post("logout/revoke/", invalid)
+    missing = post("logout/revoke/", dict(invalid, session_id=str(uuid.uuid4())))
+    assert missing.status_code == known.status_code == 401
+    assert missing.data == known.data
+    assert access(pair, did).status_code == 200
+
+
+def test_offline_logout_vpn_and_proxy(settings):
+    """A trusted proxy's malformed address falls back to its peer, and VPN callers share no quota."""
+    settings.TRUSTED_PROXY_IPS = ["127.0.0.1"]
+    settings.VPN_CIDRS = ["10.0.0.0/8"]
+    client = APIClient()
+    body = {"session_id": str(uuid.uuid4()), "revoke_credential": "bad"}
+    for address, expected in [("10.1.1.1", 401), ("not an IP", 429)]:
+        for _ in range(11):
+            response = client.post(BASE + "logout/revoke/", body, format="json", HTTP_X_REAL_IP=address)
+        assert response.status_code == expected

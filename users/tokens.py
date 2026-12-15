@@ -91,6 +91,22 @@ def read_refresh(raw):
         raise MobileError("token_invalid") from exc
 
 
+def request_refresh(request):
+    """Verify a refresh once, whether or not the family throttle runs."""
+    if not hasattr(request, "verified_refresh"):
+        raw = request.data.get("refresh") if isinstance(request.data, dict) else None
+        request.verified_refresh = read_refresh(raw)
+    return request.verified_refresh
+
+
+def device_id(header):
+    """Accept UUID casing differences and classify malformed headers as invalid credentials."""
+    try:
+        return UUID(header)
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise MobileError("token_invalid") from exc
+
+
 def reviewer_deadline(user):
     """Require current group membership and reject privileged accounts."""
     if not user.is_active or user.is_staff or user.is_superuser or not user.groups.filter(name=REVIEWERS).exists():
@@ -154,7 +170,7 @@ class MobileJWTAuthentication(WebJWTAuthentication):
             or token.get("iss") != settings.MOBILE_JWT_ISSUER
             or not valid_user_id(token.get("uid"))
             or "user_id" in token
-            or token.get("did") != request.headers.get("X-Device-Id")
+            or token.get("did") != str(device_id(request.headers.get("X-Device-Id")))
         ):
             raise MobileError("token_invalid")
         try:

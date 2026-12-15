@@ -9,7 +9,7 @@ from users.errors import MobileError
 from users.identity import verify_google_proof
 from users.models import DeviceSession, GoogleIdentity, PushTokenTombstone, ReattestProofUse, UserDevice
 from users.sessions import close_family, digest, fingerprint, load_snapshot, lock_ownership, save_snapshot, secret_hash
-from users.tokens import as_time, family_error, mint_pair
+from users.tokens import as_time, device_id, family_error, mint_pair
 from users.v1.serializers import ReattestSerializer
 
 
@@ -102,7 +102,7 @@ def rotate(family, now):
 def use_refresh(payload, data, header, *, reattest=False):  # pylint: disable=too-many-return-statements
     """Return denials that must commit. Raise errors that must roll back."""
     family = locked_family(payload, secret_hash(data.get("installation_secret")))
-    if header != str(family.device_id):
+    if device_id(header) != family.device_id:
         raise MobileError("token_invalid")
     now = timezone.now()
     error = family_error(family, now)
@@ -140,11 +140,13 @@ def logout(*, payload=None, session_id=None, revoke_credential=None):
         family = locked_family(payload)
     else:
         did = DeviceSession.objects.filter(pk=session_id).values_list("device_id", flat=True).first()
-        if not did:
-            return
-        device = UserDevice.objects.select_for_update().get(pk=did)
-        family = DeviceSession.objects.select_for_update().get(pk=session_id, device=device)
-        family.device = device
-        if not secrets.compare_digest(digest(revoke_credential), family.revoke_credential_hash):
+        family = None
+        if did:
+            device = UserDevice.objects.select_for_update().filter(pk=did).first()
+            family = DeviceSession.objects.select_for_update().filter(pk=session_id, device=device).first()
+            if family:
+                family.device = device
+        expected = family.revoke_credential_hash if family else "0" * 64
+        if not secrets.compare_digest(digest(revoke_credential), expected) or not family:
             raise MobileError("token_invalid")
     close_family(family, timezone.now(), "logout")

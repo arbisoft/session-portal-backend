@@ -4,7 +4,7 @@ from rest_framework.throttling import SimpleRateThrottle
 
 from django.conf import settings
 
-from users.tokens import read_refresh
+from users.tokens import request_refresh
 
 
 def client_ip(request):
@@ -12,7 +12,10 @@ def client_ip(request):
     """Trust the overwritten client address only from configured proxy peers."""
     peer = ip_address(request.META["REMOTE_ADDR"])
     if str(peer) in settings.TRUSTED_PROXY_IPS:
-        return ip_address(request.headers.get("X-Real-IP", str(peer)))
+        try:
+            return ip_address(request.headers.get("X-Real-IP", str(peer)))
+        except ValueError:
+            return peer
     return peer
 
 
@@ -23,7 +26,9 @@ class LoginThrottle(SimpleRateThrottle):
 
     def get_cache_key(self, request, view):
         address = client_ip(request)
-        if self.scope == "auth_login" and any(address in ip_network(network) for network in settings.VPN_CIDRS):
+        if self.scope in ("auth_login", "offline_logout") and any(
+            address in ip_network(network) for network in settings.VPN_CIDRS
+        ):
             return None
         return self.cache_format % {"scope": self.scope, "ident": address}
 
@@ -45,10 +50,11 @@ class RefreshThrottle(SimpleRateThrottle):
 
     scope = "auth_refresh"
 
+    def get_rate(self):
+        return self.THROTTLE_RATES.get(self.scope)
+
     def get_cache_key(self, request, view):
-        raw = request.data.get("refresh") if isinstance(request.data, dict) else None
-        request.refresh = read_refresh(raw)
-        return self.cache_format % {"scope": self.scope, "ident": request.refresh["fam"]}
+        return self.cache_format % {"scope": self.scope, "ident": request_refresh(request)["fam"]}
 
 
 class PlaybackThrottle(SimpleRateThrottle):
