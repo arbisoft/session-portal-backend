@@ -2,8 +2,9 @@
 
 import logging
 import re
+import traceback
 
-from django.views.debug import SafeExceptionReporterFilter, ExceptionReporter
+from django.views.debug import ExceptionReporter, SafeExceptionReporterFilter
 
 
 class SafeLog(logging.Filter):
@@ -38,7 +39,14 @@ class SafeLog(logging.Filter):
             ):
                 record.msg = "Media or authentication operation"
                 record.args = ()
-        record.exc_info = record.exc_text = record.stack_info = None
+        if record.name == "asp_api" and record.levelno >= logging.ERROR and record.exc_info:
+            frames = traceback.walk_tb(record.exc_info[2])
+            record.safe_frames = "\n".join(
+                f"  {frame.f_globals.get('__name__', '?')}.{frame.f_code.co_name}:{line}"
+                for frame, line in frames
+            )
+        record.exc_info = record.stack_info = None
+        record.exc_text = getattr(record, "safe_frames", None)
         record.__dict__.pop("request", None)
         return True
 

@@ -1,6 +1,7 @@
 # pylint: disable=redefined-outer-name
 import json
 import logging
+import sys
 from datetime import UTC, datetime, timedelta
 
 import jwt
@@ -108,3 +109,23 @@ def test_logging_filters():
     record = logging.LogRecord("django.request", 40, "", 1, "GET /?search=%s", (sentinel,), None)
     assert SafeLog().filter(record)
     assert sentinel not in record.getMessage()
+
+
+def test_sanitized_application_traceback():
+    """Preserve frames across handlers without exception text, source lines or locals."""
+    sentinel = "private-sentinel"
+
+    def failing_operation():
+        raise ValueError(sentinel)
+
+    try:
+        failing_operation()
+    except ValueError:
+        record = logging.LogRecord("asp_api", logging.ERROR, "", 1, "Operation failed", (), sys.exc_info())
+    record.exc_text = "cached raw exception " + sentinel
+    for _ in range(2):
+        SafeLog().filter(record)
+        rendered = logging.Formatter().format(record)
+        assert "failing_operation:" in rendered and "test_sanitized_application_traceback:" in rendered
+        assert sentinel not in rendered and "ValueError" not in rendered
+        assert record.exc_info is None
