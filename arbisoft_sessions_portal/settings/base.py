@@ -14,6 +14,7 @@ import os
 from datetime import timedelta
 from pathlib import Path
 
+from celery.schedules import crontab
 from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -343,7 +344,15 @@ REST_FRAMEWORK['DEFAULT_AUTHENTICATION_CLASSES'] = ['users.tokens.WebJWTAuthenti
 MIDDLEWARE.insert(0, 'users.config.mobile_policy')
 # Source decode, transcode and output decode each have their own timeout.
 CELERY_BROKER_TRANSPORT_OPTIONS = {"visibility_timeout": 3 * VIDEO_TRANSCODE_TIMEOUT_SECONDS + 3600}
+DIRECTORY_ENABLED = not REVIEW_ENVIRONMENT and os.getenv("DIRECTORY_ENABLED") == "1"
+DIRECTORY_ADMIN = os.getenv("DIRECTORY_ADMIN")
+DIRECTORY_CUSTOMER = os.getenv("DIRECTORY_CUSTOMER", "")
+DIRECTORY_CREDENTIALS_FILE = os.getenv("DIRECTORY_CREDENTIALS_FILE")
+DIRECTORY_MIN_POPULATION = int(os.getenv("DIRECTORY_MIN_POPULATION", "1"))
+DIRECTORY_MAX_DISABLE = int(os.getenv("DIRECTORY_MAX_DISABLE", "5"))
 CELERY_BEAT_SCHEDULE.update({
+    "directory-nightly": {"task": "users.tasks.sync_directory", "schedule": crontab(hour=2, minute=0)},
+    "directory-age": {"task": "users.tasks.monitor_directory", "schedule": 900},
     "prune-progress-receipts": {"task": "events.tasks.prune_progress_receipts", "schedule": 86400},
     'beat-heartbeat': {'task': 'users.tasks.beat_heartbeat', 'schedule': 60},
     'expire-stale-sessions': {'task': 'users.tasks.expire_stale_sessions', 'schedule': 86400},

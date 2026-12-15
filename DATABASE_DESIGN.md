@@ -72,6 +72,17 @@ erDiagram
         datetime updated_at
     }
 
+    DirectoryRun {
+        string customer
+        datetime started_at
+        datetime finished_at
+        string status
+        string reason
+        json snapshot
+        int population
+        int disabled
+    }
+
     auth_User {
         int id PK
         string username

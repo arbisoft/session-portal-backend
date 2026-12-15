@@ -240,3 +240,19 @@ class Notification(models.Model):
     class Meta:
         indexes = [models.Index(fields=["user"], condition=Q(read_at__isnull=True), name="notif_unread")]
         constraints = [models.UniqueConstraint(fields=["user", "user_seq"], name="uniq_user_seq")]
+
+
+class DirectoryRun(models.Model):
+    """Keep audit totals and only the latest successful tenant snapshot."""
+
+    customer = models.CharField(max_length=128)
+    started_at = models.DateTimeField(auto_now_add=True)
+    finished_at = models.DateTimeField(null=True)
+    status = models.CharField(max_length=16, default="running")
+    reason = models.CharField(max_length=64, blank=True)
+    snapshot = models.JSONField(default=dict)
+    population = models.PositiveIntegerField(default=0)
+    disabled = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        indexes = [models.Index(fields=["customer", "status", "-started_at"])]
