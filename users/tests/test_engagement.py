@@ -161,3 +161,20 @@ def test_inbox_snapshot(mobile, monkeypatch):
     future = timezone.now() + timedelta(minutes=2)
     UserInboxState.objects.update(last_display_at=future)
     assert notify(user, event).display_at == future
+
+
+def test_unfollow_archived_target(mobile):
+    """Only a prior subscriber can remove a hidden target."""
+    event, tag = publish(), TagFactory()
+    event.tags.add(tag)
+    client = mobile().client
+    url = f"{FOLLOWS}tag/{tag.pk}/"
+    body = {"mutation_id": uid(), "base_revision": 0, "following": True}
+    assert client.put(url, body, format="json").status_code == 200
+    event.status = "ARCHIVED"
+    event.save()
+    removal = dict(body, mutation_id=uid(), base_revision=1, following=False)
+    assert mobile("two").client.put(url, removal, format="json").status_code == 404
+    result = client.put(url, removal, format="json")
+    assert result.data["revision"] == 2 and not result.data["following"]
+    assert client.put(url, dict(body, mutation_id=uid(), base_revision=2), format="json").status_code == 404

@@ -68,10 +68,12 @@ def follows(user):
 def change_follow(user, target, data):
     """Recover compacted revision floors before comparing the next intent."""
     kind, pk = target
-    if kind not in TARGETS or not 0 < pk < 2**63 or pk not in target_names(user, kind, [pk]):
+    if kind not in TARGETS or not 0 < pk < 2**63:
         raise MobileError("follow_target_not_found", 404)
     key = {"user": user, "target_type": kind, "target_id": pk}
     state = FollowState.objects.select_for_update().filter(**key).first()
+    if (data["following"] or not state) and pk not in target_names(user, kind, [pk]):
+        raise MobileError("follow_target_not_found", 404)
     if not state:
         floor = FollowFloor.objects.filter(**key).first()
         state = FollowState(**key, following=False, revision=floor.revision if floor else 0)
