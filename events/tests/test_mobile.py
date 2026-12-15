@@ -11,6 +11,8 @@ from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from django.apps import apps
+from django.contrib.auth.models import Group
+from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage
 from django.core.management import call_command
 from django.db import connection
@@ -25,7 +27,7 @@ from events.slugs import rename_event
 from events.tasks import normalise_asset
 from events.tests.test_transcoding import encode
 from events.tests.test_video_stream import attach_file, body
-from users.models import DeviceSession, MobileAppConfig, Notification
+from users.models import REVIEWERS, DeviceSession, MobileAppConfig, Notification, UserProfile
 from users.tests.test_mobile import LOGIN, attempt, post, proof, race
 
 pytestmark = pytest.mark.django_db
@@ -236,10 +238,8 @@ def test_protected_caption_and_thumbnail(catalog, settings, monkeypatch, tmp_pat
     settings.PROTECTED_MEDIA = True
     monkeypatch.setattr(VideoAsset.captions_file.field, "storage", FileSystemStorage(location=tmp_path))
     (tmp_path / "cue.vtt").write_text("WEBVTT\n\n")
-    asset = change_asset(asset.pk, captions_file="cue.vtt", thumbnail="poster.jpg")
-    poster = Path(VideoAsset.thumbnail.field.storage.path(f"{asset.pk}/{asset.media_version}/640.webp"))
-    poster.parent.mkdir(parents=True, exist_ok=True)
-    poster.write_bytes(b"poster")
+    asset.thumbnail.save("poster.jpg", ContentFile(b"poster"), save=False)
+    asset = change_asset(asset.pk, captions_file="cue.vtt", thumbnail=asset.thumbnail.name)
     caption = client.get(OBJECT + "playback/").data["captions"][0]["url"]
     event = client.get(OBJECT).data["event"]
     assert event["thumbnail"].startswith(OBJECT + "thumbnail/640.webp?st=")
@@ -371,3 +371,31 @@ def test_unchanged_history_keeps_license(catalog):
     license_row.refresh_from_db()
     assert asset.playable_on_mobile and asset.media_version == version
     assert license_row.revision == 1 and not license_row.revoked_at
+
+
+@pytest.mark.parametrize("review", [False, True])
+def test_thumbnail_uses_stored_poster(catalog, settings, review):
+    """All serialized sizes resolve in staff and forced review mode without a variant inventory."""
+    client, asset = catalog
+    settings.PROTECTED_MEDIA = not review
+    settings.REVIEW_ENVIRONMENT = review
+    settings.MEDIA_SERVE_MODE = "xaccel"
+    if review:
+        family = DeviceSession.objects.get()
+        family.user.groups.add(Group.objects.create(name=REVIEWERS))
+        family.kind = "reviewer"
+        family.expires_hard_at = family.refresh_expires_at
+        family.save()
+        UserProfile.objects.filter(user=family.user).update(reviewer_expires_at=family.expires_hard_at)
+        asset.event.review_only = True
+        asset.event.save()
+    asset.thumbnail.save("poster.png", ContentFile(b"original"), save=True)
+    event = client.get(BASE + "all/").data["results"][0]
+    assert set(event["thumbnails"]) == {"w320", "w640", "w1280"}
+    receiver = APIClient()
+    for url in event["thumbnails"].values():
+        response = receiver.get(url)
+        assert response.status_code == 200 and response["Content-Type"] == "image/png"
+        assert body(response) == b"original"
+        accelerated = receiver.get(url, HTTP_X_ACCEL_CAPABLE="1")
+        assert accelerated["X-Accel-Redirect"] == "/_protected/media_cors/thumbnails/" + asset.thumbnail.name

@@ -9,7 +9,6 @@ from django.conf import settings
 from django.http import HttpResponse
 
 from events.grants import caption_url, issue, safe_name, verify
-from events.models import VideoAsset
 from events.v1.streaming import IgnoreClientContentNegotiation, stream_file_field, video_playback_type
 from events.visibility import authorize_grant, resolve_asset
 from users.errors import MobileError
@@ -161,7 +160,7 @@ class CaptionView(MediaView):
 
 @extend_schema(responses=OpenApiTypes.BINARY)
 class ThumbnailView(MediaView):
-    """Serve an approved poster size and format from the current media version."""
+    """Serve the stored poster for each signed size until variant generation is available."""
 
     purpose = "thumb"
     directory = "thumbnails"
@@ -171,9 +170,6 @@ class ThumbnailView(MediaView):
         return f"thumbnail/{width}.{ext}"
 
     def file(self, asset, **kwargs):
-        width, ext = kwargs["width"], kwargs["ext"]
         if not asset.thumbnail:
             raise MobileError("not_found", 404)
-        return VideoAsset.thumbnail.field.attr_class(
-            asset, VideoAsset.thumbnail.field, f"{asset.pk}/{asset.media_version}/{width}.{ext}"
-        )
+        return asset.thumbnail
