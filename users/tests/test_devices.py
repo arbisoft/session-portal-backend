@@ -1,8 +1,11 @@
 # pylint: disable=redefined-outer-name,unused-import
 import pytest
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
+from users.errors import MobileError
 from users.models import DeviceSession, PushTokenOwnership, PushTokenTombstone, ReattestProofUse
 from users.tests.engagement import DEVICES, mobile, uid
 from users.tests.test_mobile import REFRESH, credentials, post, race
@@ -192,3 +195,70 @@ def test_expired_confirmation(mobile):
     DeviceSession.objects.filter(pk=first.sid).update(push_recovery=saved)
     assert first.put(intent).data["code"] == "token_ownership_conflict"
     assert second.device.push_token == "shared"
+
+
+def test_confirmation_and_migration_race(mobile):
+    """A racing proof captures exactly the sequence on its own side of the transfer."""
+    displaced, owner, third = mobile(), mobile(), mobile()
+    displaced.put()
+    owner.put()
+    confirmation, transfer = race(displaced.confirm, third.put)
+    assert transfer.status_code == 200
+    captured = displaced.family.push_recovery["token_assignment_seq"]
+    assert captured in (2, 3)
+    result = displaced.put(confirmation[1])
+    if captured == 2:
+        assert result.data["code"] == "token_ownership_conflict" and third.device.push_token == "shared"
+    else:
+        assert result.status_code == 200 and displaced.device.push_token == "shared"
+
+
+def test_recovery_proof_order(mobile, monkeypatch):
+    """Authentication and Google verification failures must never consult or change the replay ledger."""
+    phone = mobile()
+    body, _ = phone.confirm()
+    saved = phone.family.last_attested_at
+    assert post("reattest/", dict(body, push_recovery=None, id_token="one:-5:older"), phone.did).status_code == 204
+    assert phone.family.last_attested_at == saved
+    before = ownership()
+
+    def reject(*_args):
+        raise MobileError("google_token_invalid", 400)
+
+    monkeypatch.setattr("users.rotation.verify_google_proof", reject)
+    cases = [
+        (dict(body, installation_secret="wrong"), "installation_mismatch"),
+        (dict(body, refresh="wrong"), "token_invalid"),
+        (body, "google_token_invalid"),
+    ]
+    for request, code in cases:
+        with CaptureQueriesContext(connection) as queries:
+            result = post("reattest/", request, phone.did)
+        assert result.data["code"] == code
+        assert not any("users_reattestproofuse" in query["sql"] for query in queries)
+    assert ownership() == before
+
+
+def test_recovery_reuse_after_success(mobile):
+    """A post-commit replay beyond refresh grace revokes the old family and fences its current token."""
+    owner, caller = mobile(), mobile()
+    caller.put()
+    owner.put()
+    body, intent = caller.confirm()
+    assert caller.put(intent).status_code == 200
+    assert post(REFRESH, credentials(caller.login, caller.pair), caller.did).status_code == 200
+    DeviceSession.objects.filter(pk=caller.sid).update(previous_grace_until=timezone.now())
+    assert post("reattest/", body, caller.did).data["code"] == "token_reused"
+    assert caller.device.push_token is None and PushTokenOwnership.objects.get().assignment_seq == 4
+
+
+def test_repeated_eviction_updates_marker(mobile):
+    """A second migration writes the new sequence and timestamp and rejects pre-displacement proof."""
+    first, second = mobile(), mobile()
+    first.put()
+    second.put()
+    first.put(first.confirm()[1])
+    second.put(second.confirm()[1])
+    marker = PushTokenTombstone.objects.get(prior_device_id=first.did)
+    assert marker.eviction_seq == first.device.push_eviction_seq == 2
+    assert marker.migrated_at == PushTokenOwnership.objects.get().updated_at
