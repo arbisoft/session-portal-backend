@@ -24,7 +24,7 @@ from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from events.factories import EventPresenterFactory, TagFactory, UserFactory
+from events.factories import EventPresenterFactory, TagFactory, UserFactory, VideoAssetFactory
 from events.middleware import download_errors
 from events.models import DownloadAttempt, DownloadLicense, MediaRendition, TransferClaim, VideoAsset
 from events.services.eligibility import change_asset
@@ -280,7 +280,9 @@ def test_reconciliation(library):
     data = issue(library).json()
     old = DownloadLicense.objects.get().validated_visibility_version
     change_asset(asset.pk, title="New recording")
-    assert APIClient().get(data["url"]).status_code == 410
+    assert APIClient().head(data["url"]).status_code == 200
+    VideoAssetFactory(event=asset.event).delete()
+    assert APIClient().get(data["url"]).status_code == 401
     assert reconcile_licences() == 0
     assert DownloadLicense.objects.get().validated_visibility_version == old
     validate(client, item(data))
@@ -674,3 +676,35 @@ def test_abandoned_reviewer_slots(library, settings, beat):
     new = APIClient()
     new.credentials(HTTP_AUTHORIZATION="Bearer " + pair["access"], HTTP_X_DEVICE_ID=pair["device"]["device_id"])
     assert new.post(ROOT, data, format="json").status_code == 201
+
+
+@pytest.mark.parametrize("mode", ["django", "xaccel"])
+def test_cosmetic_edits_and_stale_grant(library, settings, mode):
+    """Keep active transfers and streams working. Renew a stale epoch without discarding bytes."""
+    settings.MEDIA_SERVE_MODE = mode
+    client, asset, _ = library
+    data = issue(library).json()
+    stream = client.get(OBJECT + "playback/").json()["stream"]["url"]
+    receiver = APIClient()
+    urls = [data["url"], data["captions"][0]["url"]]
+    for field, value in [("title", "Correction"), ("thumbnail", "new.jpg"), ("duration", 123), ("file_size", 5)]:
+        setattr(asset, field, value)
+        asset.save(update_fields=[field])
+        for url in [stream, *urls]:
+            response = receiver.get(url, HTTP_X_ACCEL_CAPABLE="1", HTTP_RANGE="bytes=3-")
+            if mode == "xaccel":
+                assert "X-Accel-Redirect" in response
+            else:
+                assert response.status_code == 206
+            response.close()
+    assert validate(client, item(data))["status"] == "updated"
+    VideoAssetFactory(event=asset.event).delete()
+    for url in urls:
+        stale = receiver.get(url)
+        assert stale.status_code == 401 and stale.json()["code"] == "download_token_expired"
+    renewed = client.post(ROOT + data["license_id"] + "/renew-url/")
+    assert renewed.status_code == 200
+    for url in [renewed.json()["url"], renewed.json()["captions"][0]["url"]]:
+        response = receiver.get(url, HTTP_X_ACCEL_CAPABLE="1")
+        assert response.status_code == 200
+        response.close()

@@ -94,6 +94,7 @@ def change_asset(pk, *, expected=None, **changes):
     asset = VideoAsset.objects.select_for_update().filter(pk=pk, **original).filter(**(expected or {})).first()
     if not asset:
         return None
+    previous = (asset.status, asset.playable_on_mobile, asset.media_version)
     moved = "event_id" in changes and changes["event_id"] != asset.event_id
     if moved:
         revoke_licenses(timezone.now(), "detached", video_asset_id=pk)
@@ -123,7 +124,10 @@ def change_asset(pk, *, expected=None, **changes):
         poster="thumbnail" in changes,
     )
     for event in events:
-        touch(event)
+        if moved or previous != (asset.status, asset.playable_on_mobile, asset.media_version):
+            touch(event)
+        else:
+            models.Model.save(event, update_fields=["modified"])
     return asset
 
 

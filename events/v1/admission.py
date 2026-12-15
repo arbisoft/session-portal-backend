@@ -46,14 +46,13 @@ def authenticate_download(request: Request, view) -> tuple:
     )
     require_live(row)
     if row.rendition_id != grant["rendition"]:
-        raise MobileError("media_changed", 410)
+        raise MobileError("download_token_expired", 401)
     try:
         user, request.granted_asset = authorize_grant(
             grant, view.kwargs.get("event_slug", row.video_asset.event.slug)
         )
     except MobileError as exc:
-        code = "media_changed" if exc.get_codes() == "media_changed" else "license_revoked"
-        raise MobileError(code, 410) from exc
+        raise MobileError("download_token_expired", 401) from exc
     request.download = row
     return user, grant
 
