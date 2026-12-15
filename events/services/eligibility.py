@@ -4,6 +4,7 @@ import logging
 import uuid
 from datetime import datetime, timedelta
 from functools import partial
+from operator import attrgetter
 
 from django.conf import settings
 from django.db import models, transaction
@@ -32,9 +33,12 @@ def queue_current(event):
 def publication_targets(event):
     """Freeze the original audience before later taxonomy edits or republication."""
     names = {
-        "tag": {str(row.pk): row.name for row in event.tags.order_by("pk")},
-        "playlist": {str(row.pk): row.name for row in event.playlists.order_by("pk")},
-        "presenter": {str(row.pk): row.get_full_name() or "Presenter" for row in event.presenters.order_by("pk")},
+        "tag": {str(row.pk): row.name for row in sorted(event.tags.all(), key=attrgetter("pk"))},
+        "playlist": {str(row.pk): row.name for row in sorted(event.playlists.all(), key=attrgetter("pk"))},
+        "presenter": {
+            str(row.pk): row.get_full_name() or "Presenter"
+            for row in sorted(event.presenters.all(), key=attrgetter("pk"))
+        },
     }
     return {
         "review_only": event.review_only,
@@ -117,7 +121,12 @@ def retire_renditions(assets, *, keep_version: int | None = None) -> None:
 
 def clean_retired() -> None:
     """Keep failed removals discoverable by the sweep."""
-    rows = MediaRendition.objects.filter(status="RETIRED").exclude(file="").exclude(file=None)
+    rows = (
+        MediaRendition.objects.filter(status="RETIRED")
+        .exclude(file="")
+        .exclude(file=None)
+        .only("pk", "label", "file")
+    )
     for row in rows.iterator():
         if row.label != "original":
             row.file.storage.delete(row.file.name)

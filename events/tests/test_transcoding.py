@@ -591,7 +591,7 @@ class TestConvertAssetChangedMidway:
         VideoAsset._base_manager.filter(pk=asset.pk).update(video_file='old.avi')
         converted = folder / 'old.mp4'
 
-        def convert_and_change(_source, destination):
+        def convert_and_change(_source, destination, **_kwargs):
             destination.write_bytes(b'converted')
             self.change_row(asset.pk, how)
 
@@ -619,7 +619,7 @@ class TestConvertAssetChangedMidway:
         converted = folder / 'old.mp4'
         real_unlink = Path.unlink
 
-        def convert_and_change(_source, destination):
+        def convert_and_change(_source, destination, **_kwargs):
             destination.write_bytes(b'converted')
             self.change_row(asset.pk, 'repointed')
 

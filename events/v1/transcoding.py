@@ -111,7 +111,7 @@ def _discard_output(output: Path) -> None:
         logger.exception("video_conversion_cleanup_failed output=%s", output.name)
 
 
-def make_web_playable(source: Path, destination: Path) -> None:
+def make_web_playable(source: Path, destination: Path, *, plan: Optional[ConversionPlan] = None) -> None:
     """
     Write a browser-playable MP4 of ``source`` to ``destination``. ``source`` is left untouched.
 
@@ -121,7 +121,8 @@ def make_web_playable(source: Path, destination: Path) -> None:
     repeating a conversion that takes hours cannot fix those, so they must not escape as a retryable ``OSError``.
     """
     try:
-        plan = plan_conversion(ffmpeg.probe(str(source)))
+        if plan is None:
+            plan = plan_conversion(ffmpeg.probe(str(source)))
         destination.parent.mkdir(parents=True, exist_ok=True)
     except ffmpeg.Error as exc:
         raise TranscodeError("ffmpeg could not read the file") from exc

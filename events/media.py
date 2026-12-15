@@ -16,7 +16,15 @@ from django.db import DatabaseError, connection, transaction
 
 from events.models import MediaAudit, VideoAsset
 from events.services.eligibility import change_asset
-from events.v1.transcoding import TranscodeError, make_web_playable, plan_conversion
+from events.v1.transcoding import (
+    WEB_AUDIO_CODEC,
+    WEB_PIXEL_FORMAT,
+    WEB_VIDEO_CODEC,
+    ConversionPlan,
+    TranscodeError,
+    make_web_playable,
+    plan_conversion,
+)
 
 logger = logging.getLogger("asp_api")
 
@@ -232,6 +240,18 @@ def ready_fields(asset, path, details, duration, *, backfill=False):
     return changes
 
 
+def plan_from_details(details: dict) -> ConversionPlan | None:
+    """Reuse the stream selection from the initial probe so transcoding skips a second ffprobe."""
+    if "video_index" not in details:
+        return None
+    return ConversionPlan(
+        video_index=details["video_index"],
+        copy_video=details.get("codec") == WEB_VIDEO_CODEC and details.get("pix_fmt") == WEB_PIXEL_FORMAT,
+        audio_index=details.get("audio_index"),
+        copy_audio=details.get("audio_index") is not None and details.get("audio") == WEB_AUDIO_CODEC,
+    )
+
+
 def ingest_source(asset, path, *, backfill=False):
     """Convert if needed, then settle only the exact source and state inspected."""
     source = Path(path)
@@ -253,7 +273,7 @@ def ingest_source(asset, path, *, backfill=False):
         if not details["compatible"]:
             name = storage.get_available_name(str(Path(original).with_suffix(".mp4")))
             output = Path(storage.path(name))
-            make_web_playable(source, output)
+            make_web_playable(source, output, plan=plan_from_details(details))
             if not VideoAsset.objects.filter(pk=asset.pk, **expected).exists():
                 raise TranscodeError("Asset changed during conversion")
             details = inspect_conversion(output, details["duration_seconds"])

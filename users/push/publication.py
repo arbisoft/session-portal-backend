@@ -37,17 +37,26 @@ def enabled():
 
 def repair_publications():
     """Recover recent missing markers or interrupted dispatch creation, excluding suppressed history."""
-    recent = Event.objects.filter(
-        first_eligible_at__gte=timezone.now() - timedelta(days=7),
-        publication_suppressed=False,
-        review_only=settings.REVIEW_ENVIRONMENT,
-        notificationdispatch__isnull=True,
+    cutoff = timezone.now() - timedelta(days=7)
+    PublicationCandidate.objects.filter(
+        processed_at__isnull=False,
+        event__first_eligible_at__gte=cutoff,
+        event__publication_suppressed=False,
+        event__review_only=settings.REVIEW_ENVIRONMENT,
+        event__notificationdispatch__isnull=True,
+    ).update(processed_at=None)
+    missing = (
+        Event.objects.filter(
+            first_eligible_at__gte=cutoff,
+            publication_suppressed=False,
+            review_only=settings.REVIEW_ENVIRONMENT,
+            notificationdispatch__isnull=True,
+            publicationcandidate__isnull=True,
+        )
+        .prefetch_related("tags", "playlists", "presenters")
     )
-    for event in recent.iterator():
+    for event in missing:
         PublicationCandidate.objects.get_or_create(event=event, defaults={"targets": publication_targets(event)})
-        PublicationCandidate.objects.filter(
-            event=event, processed_at__isnull=False, event__notificationdispatch__isnull=True
-        ).update(processed_at=None)
 
 
 def eligible(event, review_only):
@@ -103,7 +112,8 @@ def recipients(dispatch):
     else:
         users = users.exclude(groups__name=REVIEWERS)
     return (
-        users.annotate(
+        users.only("pk")
+        .annotate(
             wants_all=Coalesce("notificationpreference__new_sessions", Value(True)),
             wants_matches=Coalesce("notificationpreference__followed", Value(True)),
             matches=Exists(matched_follows(dispatch.targets).filter(user_id=OuterRef("pk"))),
@@ -116,7 +126,14 @@ def recipients(dispatch):
 def reasons_for(users, targets):
     """Choose one deterministic matching reason per recipient without exposing hidden target names."""
     followers = [user.pk for user in users if user.matches and user.wants_matches]
-    matches = matched_follows(targets).filter(user_id__in=followers).order_by("target_type", "target_id")
+    if not followers:
+        return {}
+    matches = (
+        matched_follows(targets)
+        .filter(user_id__in=followers)
+        .order_by("target_type", "target_id")
+        .values_list("user_id", "target_type", "target_id")
+    )
     names = targets.get("names")
     if names is None:
         names = {
@@ -124,10 +141,10 @@ def reasons_for(users, targets):
             for kind in TARGETS
         }
     reasons = {}
-    for row in matches:
-        name = names[row.target_type].get(str(row.target_id))
+    for user_id, target_type, target_id in matches:
+        name = names[target_type].get(str(target_id))
         if name:
-            reasons.setdefault(row.user_id, {"type": row.target_type, "name": name})
+            reasons.setdefault(user_id, {"type": target_type, "name": name})
     return reasons
 
 
@@ -200,9 +217,9 @@ def schedule(notices):
 def delivery_batch(dispatch):
     """Keyset over the unique recipient list independently of the first scan."""
     notices = list(
-        Notification.objects.filter(dispatch=dispatch, user_id__gt=dispatch.delivery_cursor).order_by("user_id")[
-            :BATCH_SIZE
-        ]
+        Notification.objects.filter(dispatch=dispatch, user_id__gt=dispatch.delivery_cursor)
+        .only("pk", "user_id")
+        .order_by("user_id")[:BATCH_SIZE]
     )
     schedule(notices)
     if notices:

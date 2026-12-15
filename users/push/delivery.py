@@ -5,12 +5,13 @@ import random
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import timedelta
 from time import monotonic
 
 from django.conf import settings
 from django.db import DatabaseError, transaction
-from django.db.models import Exists, F, OuterRef, Q
+from django.db.models import Count, Exists, F, OuterRef, Q
 from django.utils import timezone
 
 from events.visibility import playable_events, published_events
@@ -19,6 +20,7 @@ from users.models import (
     REVIEWERS,
     DeviceSession,
     MobileAppConfig,
+    Notification,
     NotificationPreference,
     PushDelivery,
     User,
@@ -63,15 +65,26 @@ def claim_due() -> list[PushDelivery]:
     size = FCM_BATCH if first.provider == "fcm" else APNS_CONCURRENCY
     batch = list(queue.filter(provider=first.provider)[:size])
     lease = uuid.uuid4()
+    exhausted = []
+    claimed_ids = []
     for row in batch:
         if row.attempts >= LIMIT:
-            finish(row, State.FAILED, "attempt_limit")
+            row.claim = None
+            exhausted.append(row.pk)
         else:
             row.claim = lease
-    PushDelivery.objects.filter(pk__in=[row.pk for row in batch if row.claim]).update(
-        claim=lease, state=State.SENDING, sending_started_at=now, lease_until=now + timedelta(minutes=5),
-        attempts=F("attempts") + 1,
-    )
+            claimed_ids.append(row.pk)
+    if exhausted:
+        PushDelivery.objects.filter(pk__in=exhausted).update(
+            claim=None, lease_until=None, state=State.FAILED, last_error="attempt_limit"
+        )
+        for pk in exhausted:
+            logger.error("Push failure delivery=%s category=%s", pk, "attempt_limit")
+    if claimed_ids:
+        PushDelivery.objects.filter(pk__in=claimed_ids).update(
+            claim=lease, state=State.SENDING, sending_started_at=now, lease_until=now + timedelta(minutes=5),
+            attempts=F("attempts") + 1,
+        )
     return batch
 
 
@@ -112,7 +125,56 @@ def preference_for(row: PushDelivery) -> NotificationPreference:
     return getattr(row.session.user, "notificationpreference", None) or NotificationPreference()
 
 
-def allowed(row, prefs, now):
+@dataclass(frozen=True)
+class PrepareContext:
+    """Batch-scoped lookups shared across locked rows in a single prepare transaction."""
+
+    locked_platforms: set[str]
+    unread_counts: dict[int, int]
+    matched_users: dict[int, set[int]]
+
+
+def build_prepare_context(rows: list[PushDelivery]) -> PrepareContext:
+    """Load platform lock policy, follow matches and unread totals once per delivery batch."""
+    locked = set(MobileAppConfig.objects.filter(flags__app_lock_required=True).values_list("platform", flat=True))
+    dispatch_users: dict[int, tuple[dict, set[int]]] = {}
+    badge_users: set[int] = set()
+    for row in rows:
+        prefs = preference_for(row)
+        notice = row.notification
+        if notice.dispatch_id and not prefs.new_sessions and prefs.followed:
+            dispatch_users.setdefault(notice.dispatch_id, (notice.dispatch.targets, set()))[1].add(
+                row.session.user_id
+            )
+        if prefs.show_previews and row.session.preview_pubkey and row.device.platform not in locked:
+            badge_users.add(row.session.user_id)
+    matched: dict[int, set[int]] = {}
+    for dispatch_id, (targets, user_ids) in dispatch_users.items():
+        matched[dispatch_id] = set(
+            matched_follows(targets).filter(user_id__in=user_ids).values_list("user_id", flat=True)
+        )
+    counts: dict[int, int] = {}
+    if badge_users:
+        visible = playable_events(published_events(), "mobile")
+        counts = dict(
+            Notification.objects.filter(user_id__in=badge_users, read_at=None)
+            .filter(Q(type="system", event=None) | Q(event__in=visible))
+            .values("user_id")
+            .annotate(total=Count("pk"))
+            .values_list("user_id", "total")
+        )
+    return PrepareContext(locked_platforms=locked, unread_counts=counts, matched_users=matched)
+
+
+def _matches_follow(row, matched_users) -> bool:
+    """Check whether the recipient follows any frozen target for this dispatch."""
+    notice = row.notification
+    if matched_users is not None and notice.dispatch_id in matched_users:
+        return row.session.user_id in matched_users[notice.dispatch_id]
+    return matched_follows(notice.dispatch.targets).filter(user_id=row.session.user_id).exists()
+
+
+def allowed(row, prefs, now, *, matched_users=None):
     """Re-evaluate every account, content, subscription and OS permission barrier."""
     family, device, notice = row.session, row.device, row.notification
     if not enabled() or family_error(family, now) or family.reviewer:
@@ -130,17 +192,15 @@ def allowed(row, prefs, now):
         return family.user.is_staff and notice.type == "new_session"
     if notice.dispatch.review_only != settings.REVIEW_ENVIRONMENT:
         return False
-    return prefs.new_sessions or (
-        prefs.followed
-        and matched_follows(notice.dispatch.targets).filter(user_id=family.user_id).exists()
-    )
+    return prefs.new_sessions or (prefs.followed and _matches_follow(row, matched_users))
 
 
-def prepare(row: PushDelivery) -> providers.Message | None:
+def prepare(row: PushDelivery, context: PrepareContext | None = None) -> providers.Message | None:
     """Retarget only within the locked family, or release the lease if quiet hours moved."""
     now = timezone.now()
     prefs = preference_for(row)
-    if not allowed(row, prefs, now):
+    matched = context.matched_users if context else None
+    if not allowed(row, prefs, now, matched_users=matched):
         finish(row, State.SKIPPED)
         return None
     device = row.device
@@ -154,12 +214,14 @@ def prepare(row: PushDelivery) -> providers.Message | None:
         row.token_generation, row.token_hash, row.provider = destination
         row.save(update_fields=["token_generation", "token_hash", "provider", "deliver_after"])
     badge = None
-    if (
-        prefs.show_previews
-        and row.session.preview_pubkey
-        and not MobileAppConfig.objects.filter(platform=device.platform, flags__app_lock_required=True).exists()
-    ):
-        badge = unread(row.session.user) + device.local_unread
+    locked = (
+        device.platform in context.locked_platforms
+        if context is not None
+        else MobileAppConfig.objects.filter(platform=device.platform, flags__app_lock_required=True).exists()
+    )
+    if prefs.show_previews and row.session.preview_pubkey and not locked:
+        total = context.unread_counts.get(row.session.user_id, 0) if context is not None else unread(row.session.user)
+        badge = total + device.local_unread
     return providers.alert(device, row.session, row.notification, badge)
 
 
@@ -243,10 +305,11 @@ def run_locked(claims: list[PushDelivery], step) -> list:
 
 def prepare_batch(rows: list[PushDelivery]) -> list:
     """Keep a failure in one envelope from blocking the other messages."""
+    context = build_prepare_context(rows) if rows else None
     outgoing = []
     for row in rows:
         with isolate(row):
-            message = prepare(row)
+            message = prepare(row, context)
             if message:
                 outgoing.append((row, message))
     return outgoing

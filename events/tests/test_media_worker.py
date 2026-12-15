@@ -38,7 +38,7 @@ def test_admin_replacement_converts_after_commit(media_storage):
     source = media_storage / "source.avi"
     encode(source, "-c:v", "mpeg4", "-c:a", "libmp3lame")
 
-    def convert(path, output):
+    def convert(path, output, **_kwargs):
         assert not connection.in_atomic_block
         with ThreadPoolExecutor(1) as pool:
             pool.submit(lock_rows, asset).result(timeout=10)
@@ -69,7 +69,7 @@ def test_short_conversion_is_not_certified(media_storage):
     source = encode(folder / "long.avi", "-c:v", "mpeg4", "-c:a", "libmp3lame")
     asset = VideoAssetFactory(video_file=source.name, status="PROCESSING")
 
-    def replace_with_shorter_file(_source, output):
+    def replace_with_shorter_file(_source, output, **_kwargs):
         subprocess.run(
             ["ffmpeg", "-nostdin", "-v", "error", "-i", str(source), "-t", "1", "-c:v", "libx264",
              "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(output)],
@@ -171,7 +171,10 @@ def test_retry_recovers_after_settlement_error(media_storage, committed, outage)
     failure = OperationalError("database still unavailable") if outage else None
     with (
         patch("events.media.ffmpeg", fake_ffmpeg(60)),
-        patch("events.media.make_web_playable", side_effect=lambda src, dest: dest.write_bytes(src.read_bytes())),
+        patch(
+            "events.media.make_web_playable",
+            side_effect=lambda src, dest, **_kwargs: dest.write_bytes(src.read_bytes()),
+        ),
         patch("events.media.change_asset", side_effect=settle) as publish,
         patch("events.media.reconcile_conversion", wraps=reconcile_conversion, side_effect=failure),
         patch.object(retry_cleanup, "apply_async") as cleanup,

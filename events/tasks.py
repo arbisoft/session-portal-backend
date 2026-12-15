@@ -195,7 +195,9 @@ def normalise_upload(pk: int) -> None:
 def fail_stale_uploads() -> int:
     """Settle interrupted conversions and exhausted retries after the conversion timeout plus an hour of grace."""
     cutoff = timezone.now() - timedelta(seconds=settings.VIDEO_TRANSCODE_TIMEOUT_SECONDS, hours=1)
-    stale = VideoAsset.objects.filter(status="PROCESSING", conversion_started_at__lte=cutoff)
+    stale = VideoAsset.objects.filter(status="PROCESSING", conversion_started_at__lte=cutoff).only(
+        "pk", "video_file", "media_version", "conversion_started_at"
+    )
     failed = 0
     for asset in stale.iterator():
         expected = {
