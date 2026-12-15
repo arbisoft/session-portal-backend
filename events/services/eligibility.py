@@ -9,6 +9,7 @@ from django.utils import timezone
 from events.models import Event, PublicationCandidate, VideoAsset
 from events.queries import ProtectedFieldMutationError
 from events.services.captions import converted_name
+from events.services.hls import enabled as hls_enabled
 from events.services.hls import published
 from events.services.licenses import revoke_licenses
 from events.slugs import writable
@@ -28,7 +29,8 @@ def touch(event):
         event.first_eligible_at = timezone.now()
         if not event.publication_suppressed:
             PublicationCandidate.objects.get_or_create(event=event)
-            transaction.on_commit(partial(published, event.pk), robust=True)
+            if hls_enabled():
+                transaction.on_commit(partial(published, event.pk), robust=True)
     models.Model.save(event, update_fields=["visibility_version", "first_eligible_at", "modified"])
 
 
