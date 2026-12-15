@@ -32,6 +32,7 @@ def private(value: str) -> ec.EllipticCurvePrivateKey:
 
 
 def route_tuple(route: dict) -> tuple:
+    """Read named fields in wire order regardless of the JSON parser’s object ordering."""
     return tuple(route[field] for field in providers.ROUTE)
 
 

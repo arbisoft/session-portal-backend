@@ -180,7 +180,7 @@ def test_unfollow_archived_target(mobile):
     assert client.put(url, dict(body, mutation_id=uid(), base_revision=2), format="json").status_code == 404
 
 
-def test_inbox_insert_commit_order(mobile):
+def test_inbox_insert_commit_order(mobile, monkeypatch):
     """Start the outer transaction first, then let another connection allocate and commit first."""
     user, event = mobile().family.user, publish()
 
@@ -190,11 +190,21 @@ def test_inbox_insert_commit_order(mobile):
         finally:
             connections.close_all()
 
+    manager = Notification.objects
+    lock = manager.lock_inboxes
+    committed = []
+
+    def interleave(ids):
+        monkeypatch.setattr(manager, "lock_inboxes", lock)
+        with ThreadPoolExecutor(1) as pool:
+            committed.append(pool.submit(insert_first).result(timeout=20))
+        return lock(ids)
+
+    monkeypatch.setattr(manager, "lock_inboxes", interleave)
     with transaction.atomic():
         assert not Notification.objects.filter(user=user).exists()
-        with ThreadPoolExecutor(1) as pool:
-            first = pool.submit(insert_first).result(timeout=10)
         second = notify(user, event)
+    first = committed[0]
     assert [first.user_seq, second.user_seq] == [1, 2]
     assert first.display_at <= second.display_at
     assert UserInboxState.objects.get(user=user).last_seq == 2
