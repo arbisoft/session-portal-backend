@@ -98,7 +98,7 @@ def test_legacy_encoding():
     source = SRT[3:].replace(b"First", b"\x93Caf\xe9\x94")
     assert "“Café”" in srt_to_vtt(BytesIO(source)).decode()
     with pytest.raises(ValidationError):
-        srt_to_vtt(BytesIO(source + b"\n2\ninvalid --> cue\nBad"))
+        srt_to_vtt(BytesIO(source + b"\n2\n00:00:05,000 --> invalid\nBad"))
 
 
 def test_paired_cutover(catalog, settings):
