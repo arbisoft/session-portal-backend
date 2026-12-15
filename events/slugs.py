@@ -3,6 +3,7 @@ import secrets
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.db.models import Model
 from django.utils.text import slugify
 
 from users.errors import MobileError
@@ -13,12 +14,14 @@ RESERVED_EVENT_SLUGS = frozenset(
 
 
 def writable():
+    """Reject event creation and rename during the claim migration."""
     if settings.EVENT_WRITES_FROZEN:
         raise MobileError("maintenance", 503, retry_after=60)
 
 
 def claim_event_slug(title, existing_pk=None):
-    from events.models import EventSlugAlias
+    """Reserve a slug under a savepoint without rolling back the surrounding transaction."""
+    from events.models import EventSlugAlias  # pylint: disable=import-outside-toplevel,cyclic-import
 
     writable()
     base = slugify(title)[:235].rstrip("-") or "session"
@@ -39,14 +42,14 @@ def claim_event_slug(title, existing_pk=None):
 
 @transaction.atomic
 def rename_event(event_id, title):
-    from events.models import Event, EventSlugAlias
+    """Preserve the previous canonical URL as a permanent alias."""
+    from events.models import Event, EventSlugAlias  # pylint: disable=import-outside-toplevel,cyclic-import
 
     event = Event.objects.select_for_update().get(pk=event_id)
     claim = claim_event_slug(title, event.pk)
     EventSlugAlias.objects.filter(event=event, kind="canonical").update(kind="alias")
     event.title = title
     event.slug = claim.slug
-    from django.db.models import Model
 
     Model.save(event, update_fields=["title", "slug", "modified"])
     claim.event = event

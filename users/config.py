@@ -16,17 +16,21 @@ from users.models import PLATFORMS, MobileAppConfig
 
 
 class ConfigSerializer(serializers.ModelSerializer):
+    """Include the network policy selected by the deployment."""
+
     network_mode = serializers.SerializerMethodField()
 
     class Meta:
         model = MobileAppConfig
         exclude = ["id", "platform"]
 
-    def get_network_mode(self, obj) -> str:
+    def get_network_mode(self, _obj) -> str:
+        """Only the isolated review service is public."""
         return "public" if settings.REVIEW_ENVIRONMENT else "vpn"
 
 
 def app_config(platform):
+    """Cache platform configuration separately for each environment."""
     if platform not in dict(PLATFORMS):
         raise MobileError("invalid", 400)
     key = f"app-config:{platform}:{settings.REVIEW_ENVIRONMENT}"
@@ -39,6 +43,8 @@ def app_config(platform):
 
 
 class AppConfigView(GenericAPIView):
+    """Provide the unauthenticated reachability and upgrade probe."""
+
     authentication_classes = []
     permission_classes = []
     http_method_names = ["get"]
@@ -52,12 +58,14 @@ class AppConfigView(GenericAPIView):
         ]
     )
     def get(self, request):
+        """Return the latest cached policy for this platform."""
         return Response(
             app_config(request.query_params.get("platform")), headers={"Cache-Control": "public, max-age=300"}
         )
 
 
 def health(request):
+    """Check the primary database, broker, cache and scheduler heartbeat."""
     if request.method != "GET" or settings.REVIEW_ENVIRONMENT:
         return JsonResponse({"detail": "Not found."}, status=404)
     try:
@@ -67,12 +75,13 @@ def health(request):
         with app.connection_for_write(connect_timeout=2) as broker:
             broker.ensure_connection(max_retries=0)
         beat = bool(cache.get("beat:heartbeat"))
-    except Exception:
+    except Exception:  # pylint: disable=broad-exception-caught
         return JsonResponse({"healthy": False}, status=503)
     return JsonResponse({"healthy": True, "beat": beat})
 
 
 def version_tuple(version):
+    """Compare release components numerically."""
     if len(version) > 32 or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise MobileError("invalid", 400)
     return tuple(map(int, version.split(".")))
@@ -89,6 +98,8 @@ STAFF_ONLY = {
 
 
 def mobile_policy(get_response):
+    """Apply environment, maintenance and version gates before processing credentials."""
+
     def middleware(request):
         path = request.path_info
         if settings.REVIEW_ENVIRONMENT and (path in STAFF_ONLY or path.startswith("/media/")):
@@ -110,7 +121,7 @@ def mobile_policy(get_response):
                 if version_tuple(version) < version_tuple(config["min_supported_version"]):
                     raise MobileError("app_update_required", 426)
             except MobileError as exc:
-                return JsonResponse(dict(detail=exc.detail, code=exc.get_codes()), status=exc.status_code)
+                return JsonResponse({"detail": exc.detail, "code": exc.get_codes()}, status=exc.status_code)
         return get_response(request)
 
     return middleware

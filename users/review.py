@@ -13,24 +13,28 @@ from users.tokens import reviewer_deadline
 
 
 def prefix_key(request, email):
+    """Limit failed attempts to one reviewer and client network prefix."""
     address = client_ip(request)
     network = ip_network((address, 24 if address.version == 4 else 64), strict=False)
     return "review:" + digest(email.lower() + str(network))
 
 
 def check_backoff(key):
+    """Report the remaining prefix lock duration to the caller."""
     until = cache.get(key + ":until")
     if until and until > timezone.now().timestamp():
         raise MobileError("reviewer_locked", 429, retry_after=int(until - timezone.now().timestamp()) + 1)
 
 
 def failures(key):
+    """Count failures atomically with a one-day retention window."""
     if cache.add(key, 1, 86400):
         return 1
     return cache.incr(key)
 
 
 def authenticate_reviewer(request, email, password):
+    """Validate a nonprivileged, unexpired reviewer and record failed attempts."""
     key = prefix_key(request, email)
     check_backoff(key)
     users = list(User.objects.filter(email__iexact=email)[:2])

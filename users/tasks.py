@@ -15,11 +15,13 @@ from users.tokens import family_error
 
 @shared_task
 def beat_heartbeat():
+    """Keep the scheduler probe alive for three missed intervals."""
     cache.set("beat:heartbeat", timezone.now().isoformat(), 180)
 
 
 @shared_task
 def expire_stale_sessions():
+    """Recheck each deadline under lock before clearing the active registration."""
     stale = DeviceSession.objects.filter(expired_at=None, revoked_at=None, refresh_expires_at__lte=timezone.now())
     for pk, did in stale.values_list("pk", "device_id").iterator():
         with transaction.atomic():
@@ -35,6 +37,7 @@ def expire_stale_sessions():
 
 @shared_task
 def prune_credentials():
+    """Retire expired token records and receipts older than the offline retry window."""
     call_command("flushexpiredtokens")
     now = timezone.now()
     ReattestProofUse.objects.filter(retain_until__lt=now).delete()

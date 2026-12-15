@@ -1,6 +1,7 @@
 import uuid
 
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
 from django.db import models
 from django.db.models import Q
@@ -11,12 +12,16 @@ REVIEWERS = "content-scoped-reviewers"
 
 
 class UserProfile(models.Model):
+    """Store presentation metadata and the optional reviewer deadline."""
+
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="profile")
     avatar_url = models.URLField(max_length=2048, blank=True)
     reviewer_expires_at = models.DateTimeField(null=True, blank=True)
 
 
 class GoogleIdentity(models.Model):
+    """Bind a verified issuer and subject to one local principal."""
+
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="google_identity")
     iss = models.CharField(max_length=64)
     sub = models.CharField(max_length=255)
@@ -28,6 +33,8 @@ class GoogleIdentity(models.Model):
 
 
 class UserDevice(models.Model):
+    """Persist installation ownership and registration counters across sign-ins."""
+
     device_id = models.UUIDField(primary_key=True)
     installation_secret_hash = models.CharField(max_length=64)
     push_eviction_seq = models.PositiveBigIntegerField(default=0)
@@ -54,6 +61,8 @@ class UserDevice(models.Model):
 
 
 class DeviceSession(models.Model):
+    """Represent one rotating credential family on an installation."""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4)
     device = models.ForeignKey(UserDevice, on_delete=models.CASCADE, related_name="sessions")
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="device_sessions")
@@ -89,6 +98,8 @@ class DeviceSession(models.Model):
 
 
 class DeviceRegistrationReceipt(models.Model):
+    """Retain the original response to an idempotent registration update."""
+
     user = models.ForeignKey(User, on_delete=models.CASCADE)
     device = models.ForeignKey(UserDevice, on_delete=models.CASCADE)
     operation_id = models.UUIDField()
@@ -103,12 +114,16 @@ class DeviceRegistrationReceipt(models.Model):
 
 
 class PushTokenOwnership(models.Model):
+    """Fence delayed attempts to reclaim a token after it changes owners."""
+
     push_token_hash = models.CharField(max_length=64, primary_key=True)
     assignment_seq = models.PositiveBigIntegerField(default=0)
     updated_at = models.DateTimeField()
 
 
 class ReattestProofUse(models.Model):
+    """Enforce one canonical recovery request per accepted Google proof."""
+
     proof_digest = models.CharField(max_length=64, primary_key=True)
     session = models.ForeignKey(DeviceSession, on_delete=models.CASCADE)
     request_hash = models.CharField(max_length=64)
@@ -118,6 +133,8 @@ class ReattestProofUse(models.Model):
 
 
 class PushTokenTombstone(models.Model):
+    """Preserve the previous installation and migration time for a moved token."""
+
     push_token_hash = models.CharField(max_length=64)
     prior_device_id = models.UUIDField()
     prior_user_id = models.PositiveBigIntegerField()
@@ -132,19 +149,27 @@ class PushTokenTombstone(models.Model):
 
 
 def default_flags():
+    """Start every optional feature disabled for a new platform."""
     return dict.fromkeys(("downloads", "cast", "hls", "follows", "continue_watching", "app_lock_required"), False)
 
 
 def default_policy():
-    return dict(
-        license_ttl_days=30, offline_grace_days=30, max_concurrent=2, default_quota_gb=10, reattest_interval_days=7
-    )
+    """Supply the initial download and attestation limits."""
+    return {
+        "license_ttl_days": 30,
+        "offline_grace_days": 30,
+        "max_concurrent": 2,
+        "default_quota_gb": 10,
+        "reattest_interval_days": 7,
+    }
 
 
 version = RegexValidator(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 
 
 class MobileAppConfig(models.Model):
+    """Set release gates and feature policy independently for each platform."""
+
     platform = models.CharField(max_length=10, choices=PLATFORMS, unique=True)
     min_supported_version = models.CharField(max_length=32, default="1.0.0", validators=[version])
     latest_version = models.CharField(max_length=32, default="1.0.0", validators=[version])
@@ -159,7 +184,6 @@ class MobileAppConfig(models.Model):
         return self.get_platform_display()
 
     def clean(self):
-        from django.core.exceptions import ValidationError
 
         if (
             not isinstance(self.flags, dict)

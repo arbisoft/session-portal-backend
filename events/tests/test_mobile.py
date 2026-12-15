@@ -1,4 +1,6 @@
+# pylint: disable=redefined-outer-name,protected-access
 import uuid
+from importlib import import_module
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -8,7 +10,11 @@ from jsonschema import Draft4Validator
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from django.apps import apps
+from django.core.files.storage import FileSystemStorage
 from django.core.management import call_command
+from django.db import connection
+from django.db.migrations.state import ProjectState
 from django.utils import timezone
 
 from events.factories import EventFactory, TagFactory, UserFactory, VideoAssetFactory
@@ -18,7 +24,7 @@ from events.services.eligibility import change_asset
 from events.slugs import rename_event
 from events.tests.test_transcoding import encode
 from events.tests.test_video_stream import attach_file, body
-from users.models import DeviceSession, MobileAppConfig
+from users.models import DeviceSession, MobileAppConfig, Notification
 from users.tests.test_mobile import LOGIN, attempt, post, proof, race
 
 pytestmark = pytest.mark.django_db
@@ -27,7 +33,8 @@ OBJECT = BASE + "videoasset/talk/"
 
 
 @pytest.fixture
-def catalog(media_storage, monkeypatch):
+def catalog(media_storage, monkeypatch):  # pylint: disable=unused-argument
+    """Sign in a mobile user and publish one certified event."""
     monkeypatch.setattr("users.v1.mobile.verify_google_proof", proof)
     pair = post(LOGIN, attempt()).data
     client = APIClient()
@@ -37,10 +44,11 @@ def catalog(media_storage, monkeypatch):
 
 
 def test_visibility(catalog):
+    """Apply identical publication and environment checks to metadata and media."""
     client, asset = catalog
     tag = TagFactory()
     asset.event.tags.add(tag)
-    for fields in [dict(review_only=True), dict(status="DRAFT"), dict(status="ARCHIVED")]:
+    for fields in [{"review_only": True}, {"status": "DRAFT"}, {"status": "ARCHIVED"}]:
         hidden = EventFactory(**fields)
         hidden.tags.add(TagFactory())
         change_asset(VideoAssetFactory(event=hidden, video_file="talk.mp4").pk, playable_on_mobile=True)
@@ -60,6 +68,7 @@ def test_visibility(catalog):
 
 
 def test_grant_and_marker(catalog, settings):
+    """Check receiver preflight, range delivery and trusted acceleration."""
     settings.PUBLIC_API_ORIGIN = "https://public.example.org"
     settings.MEDIA_SERVE_MODE = "xaccel"
     client, asset = catalog
@@ -91,6 +100,7 @@ def test_grant_and_marker(catalog, settings):
 
 
 def test_web_and_epoch_invalidation(catalog, settings):
+    """Neither republishing nor reattaching can resurrect a grant."""
     _, asset = catalog
     web = APIClient()
     web.credentials(HTTP_AUTHORIZATION="Bearer " + str(RefreshToken.for_user(UserFactory()).access_token))
@@ -118,8 +128,9 @@ def test_web_and_epoch_invalidation(catalog, settings):
 
 
 def test_view_receipt_across_rename(catalog):
+    """Replaying a view after rename must not increment twice."""
     client, asset = catalog
-    data = dict(event_id=asset.event_id, operation_id=str(uuid.uuid4()))
+    data = {"event_id": asset.event_id, "operation_id": str(uuid.uuid4())}
     assert client.post(OBJECT + "view/", data, format="json").data["view_count"] == 1
     rename_event(asset.event_id, "Changed")
     assert client.get(OBJECT).data["event"]["slug"] == "changed"
@@ -129,6 +140,7 @@ def test_view_receipt_across_rename(catalog):
 
 
 def test_reserved_freeze_and_rollbacks(settings, staff_client):
+    """Check reserved names and atomic rollback of pending claims."""
     settings.EVENT_WRITES_FROZEN = True
     assert staff_client.post(BASE, {}).status_code == 503
     settings.EVENT_WRITES_FROZEN = False
@@ -142,6 +154,7 @@ def test_reserved_freeze_and_rollbacks(settings, staff_client):
 
 @pytest.mark.django_db(transaction=True)
 def test_serializer_slug_race():
+    """Concurrent staff uploads should both commit under distinct URLs."""
     user = UserFactory(is_staff=True)
     assets = [VideoAssetFactory(event=None, video_file="ready.mp4") for _ in range(2)]
 
@@ -150,7 +163,12 @@ def test_serializer_slug_race():
         client.force_authenticate(user)
         return client.post(
             BASE,
-            dict(title="Same", description="talk", event_time=timezone.now().isoformat(), video_asset_id=asset.pk),
+            {
+                "title": "Same",
+                "description": "talk",
+                "event_time": timezone.now().isoformat(),
+                "video_asset_id": asset.pk,
+            },
             format="json",
         )
 
@@ -161,6 +179,7 @@ def test_serializer_slug_race():
 
 
 def test_audit_and_publication(media_storage):
+    """Historical certification must suppress publication alerts."""
     folder = media_storage / "video_file"
     folder.mkdir()
     encode(
@@ -180,6 +199,7 @@ def test_audit_and_publication(media_storage):
 
 
 def test_config_and_exemptions():
+    """Compare numeric versions while keeping configuration and sign-out available."""
     MobileAppConfig.objects.create(platform="ios", min_supported_version="1.10.0")
     client = APIClient()
     client.credentials(HTTP_X_PLATFORM="ios", HTTP_X_APP_VERSION="1.9.0")
@@ -192,7 +212,7 @@ def test_config_and_exemptions():
 
 
 def test_unread_count_and_scope(catalog):
-    from users.models import Notification
+    """Hidden events cannot contribute to the unread count."""
 
     client, asset = catalog
     user = DeviceSession.objects.get().user
@@ -209,7 +229,7 @@ def test_unread_count_and_scope(catalog):
 
 
 def test_protected_caption_and_thumbnail(catalog, settings, monkeypatch, tmp_path):
-    from django.core.files.storage import FileSystemStorage
+    """A caption requires a live family while a thumbnail survives logout."""
 
     client, asset = catalog
     settings.PROTECTED_MEDIA = True
@@ -233,11 +253,7 @@ def test_protected_caption_and_thumbnail(catalog, settings, monkeypatch, tmp_pat
 
 
 def test_migration_historical_claims():
-    from importlib import import_module
-
-    from django.apps import apps
-    from django.db import connection
-    from django.db.migrations.state import ProjectState
+    """Run the data migration against nullable and colliding legacy names."""
 
     migration = import_module("events.migrations.0019_claim_historical_slugs")
     with connection.schema_editor(atomic=False) as editor:

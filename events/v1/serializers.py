@@ -68,6 +68,7 @@ class EventPresenterSerializer(serializers.ModelSerializer):
 
 
 class TaxonomySerializer(serializers.Serializer):
+    """Keep stable filter IDs alongside legacy name arrays."""
     id = serializers.IntegerField()
     name = serializers.CharField()
 
@@ -78,12 +79,14 @@ class EventSerializer(serializers.ModelSerializer):
     thumbnails = serializers.SerializerMethodField()
 
     def paths(self, event):
+        """Generate thumbnail links using the already-prefetched event."""
         video = event.playable_video()
         if video:
             video.event = event
         return thumbnail_paths(self.context.get("request"), video)
 
     def get_thumbnails(self, event) -> dict[str, str]:
+        """Expose absolute variant URLs after the protected media cutover."""
         if not (settings.PROTECTED_MEDIA or settings.REVIEW_ENVIRONMENT):
             return {}
         return {width: settings.PUBLIC_API_ORIGIN + url for width, url in self.paths(event).items()}
@@ -101,24 +104,29 @@ class EventSerializer(serializers.ModelSerializer):
 
     @extend_schema_field(serializers.DateTimeField())
     def get_modified(self, event):
+        """Report the most recent event or source modification."""
         return serializers.DateTimeField().to_representation(
             max([event.modified] + [v.modified for v in event.videos.all()])
         )
 
     def get_has_captions(self, event) -> bool:
+        """Indicate whether the selected source has a caption attachment."""
         video = event.playable_video()
         return bool(video and video.captions_file)
 
     def get_thumbnail_url(self, event) -> str:
+        """Qualify poster paths with the public origin even on loopback requests."""
         relative = self.get_thumbnail(event)
         return settings.PUBLIC_API_ORIGIN + relative if relative else ""
 
     @extend_schema_field(TaxonomySerializer(many=True))
     def get_tags_detail(self, event):
+        """Return tag IDs with display names."""
         return TaxonomySerializer(event.tags.all(), many=True).data
 
     @extend_schema_field(TaxonomySerializer(many=True))
     def get_playlists_detail(self, event):
+        """Return playlist IDs with display names."""
         return TaxonomySerializer(event.playlists.all(), many=True).data
 
     publisher = PublisherSerializer(source="creator")
@@ -166,6 +174,7 @@ class EventSerializer(serializers.ModelSerializer):
         return [tag.name for tag in event.tags.all()]
 
     def get_thumbnail(self, event) -> str:
+        """Resolve the primary poster using the configured media phase."""
         return self.paths(event).get("w640", "")
 
     @staticmethod
@@ -199,10 +208,12 @@ class VideoAssetSerializer(serializers.ModelSerializer):
     captions_file = serializers.SerializerMethodField()
 
     def get_thumbnail(self, video) -> str | None:
+        """Resolve the primary poster using the configured media phase."""
         path = thumbnail_paths(self.context.get("request"), video).get("w640")
         return settings.PUBLIC_API_ORIGIN + path if path else None
 
     def get_captions_file(self, video) -> str | None:
+        """Preserve the legacy caption path until the protected WebVTT cutover."""
         if settings.PROTECTED_MEDIA or settings.REVIEW_ENVIRONMENT:
             return caption_url(self.context.get("request"), video)
         return settings.PUBLIC_API_ORIGIN + video.captions_file.url if video.captions_file else None

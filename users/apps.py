@@ -1,4 +1,6 @@
 from django.apps import AppConfig
+from django.conf import settings
+from django.db.models.signals import post_save
 
 
 class UsersConfig(AppConfig):
@@ -7,8 +9,6 @@ class UsersConfig(AppConfig):
     name = 'users'
 
     def ready(self):
-        from django.db.models.signals import post_save
+        from users.sessions import handle_deactivation  # pylint: disable=import-outside-toplevel
 
-        from users.sessions import handle_deactivation
-
-        post_save.connect(handle_deactivation, sender='auth.User', dispatch_uid='mobile_deactivation')
+        post_save.connect(handle_deactivation, sender=settings.AUTH_USER_MODEL, dispatch_uid='mobile_deactivation')

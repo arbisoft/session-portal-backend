@@ -66,7 +66,8 @@ def session_response(session, http_status=status.HTTP_200_OK) -> Response:
     return response
 
 
-class SharedRead:
+class SharedRead:  # pylint: disable=too-few-public-methods
+    """Allow authenticated catalog reads from web or mobile."""
     authentication_classes = [MobileJWTAuthentication]
     http_method_names = ["get"]
 
@@ -118,6 +119,7 @@ class VideoAssetStreamView(MediaView):
 
 
 class ViewOperationSerializer(serializers.Serializer):
+    """Bind a retryable view increment to one event."""
     event_id = serializers.IntegerField(min_value=1)
     operation_id = serializers.UUIDField()
 
@@ -137,6 +139,7 @@ class VideoAssetIncrementViewCountView(APIView):
 
     @transaction.atomic
     def post(self, request, event_slug):
+        """Record a single increment per event and mobile operation."""
         asset = resolve_asset(request, event_slug)
         operation = None
         if request.data or client_for(request) == "mobile":
@@ -193,6 +196,7 @@ class PlaylistListView(SharedRead, ListAPIView):
 
 
 class EventRecommendationsView(SharedRead, ListAPIView):
+    """Rank only playable events visible to this caller."""
     queryset = Event.objects.none()
     pagination_class = CustomPageNumberPagination
     serializer_class = EventSerializer

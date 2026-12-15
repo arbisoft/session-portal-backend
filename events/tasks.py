@@ -124,6 +124,7 @@ def cleanup_upload_sessions():
 
 @shared_task
 def normalise_asset(pk):
+    """Recheck historical eligibility after waiting on the media queue."""
     asset = VideoAsset.objects.filter(pk=pk, status="READY", playable_on_mobile=False).first()
     if asset and asset.video_file:
         ingest_source(asset, asset.video_file.path, backfill=True)

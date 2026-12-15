@@ -6,9 +6,12 @@ class ProtectedFieldMutationError(ValueError):
 
 
 class ProtectedQuerySet(models.QuerySet):
+    """Prevent bulk writes from bypassing publication and revocation hooks."""
+
     protected = frozenset()
 
     def check_fields(self, fields):
+        """Reject writes to protected columns even for empty querysets."""
         if self.protected.intersection(fields):
             raise ProtectedFieldMutationError("Protected field requires the eligibility service")
 
@@ -16,15 +19,17 @@ class ProtectedQuerySet(models.QuerySet):
         self.check_fields(kwargs)
         return super().update(**kwargs)
 
-    def bulk_update(self, objs, fields, **kwargs):
+    def bulk_update(self, objs, fields, batch_size=None):
         self.check_fields(fields)
-        return super().bulk_update(objs, fields, **kwargs)
+        return super().bulk_update(objs, fields, batch_size=batch_size)
 
     def bulk_create(self, *args, **kwargs):
         raise ProtectedFieldMutationError("Create events and assets individually")
 
 
 class VideoAssetQuerySet(ProtectedQuerySet):
+    """Serialize deletion with publication changes and licence revocation."""
+
     protected = frozenset(
         {
             "event",
@@ -39,6 +44,6 @@ class VideoAssetQuerySet(ProtectedQuerySet):
     )
 
     def delete(self):
-        from events.services.eligibility import delete_assets
+        from events.services.eligibility import delete_assets  # pylint: disable=import-outside-toplevel,cyclic-import
 
         return delete_assets(self)

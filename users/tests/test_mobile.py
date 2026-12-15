@@ -1,3 +1,4 @@
+# pylint: disable=redefined-outer-name
 import secrets
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -7,10 +8,13 @@ from threading import Barrier
 import pytest
 from rest_framework.test import APIClient
 
+from django.contrib.auth.models import Group
 from django.core.cache import cache
 from django.db import connections
 from django.utils import timezone
 
+from events.models import DownloadLicense
+from users.errors import MobileError
 from users.identity import ISSUER
 from users.models import (
     REVIEWERS,
@@ -22,6 +26,7 @@ from users.models import (
     UserDevice,
     UserProfile,
 )
+from users.tasks import expire_stale_sessions
 from users.tokens import MobileRefreshToken
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -32,6 +37,7 @@ REVIEW = "login/email/mobile/"
 
 
 def race(*calls):
+    """Release simultaneous requests on separate database connections."""
     barrier = Barrier(len(calls))
 
     def worker(call):
@@ -46,20 +52,22 @@ def race(*calls):
 
 
 def proof(token, now):
+    """Supply deterministic claims for transaction tests that do not exercise cryptography."""
     stamp = int(now.timestamp())
     name = token.split(":")[0]
-    return dict(
-        sub=name,
-        iss=ISSUER,
-        iat=stamp - (60 if ":" not in token else 0),
-        exp=stamp + 600,
-        email=name + "@arbisoft.com",
-        picture="https://example.org/avatar",
-    )
+    return {
+        "sub": name,
+        "iss": ISSUER,
+        "iat": stamp - (60 if ":" not in token else 0),
+        "exp": stamp + 600,
+        "email": name + "@arbisoft.com",
+        "picture": "https://example.org/avatar",
+    }
 
 
 @pytest.fixture(autouse=True)
 def setup(settings, monkeypatch):
+    """Isolate throttle keys and replace external proof verification."""
     cache.clear()
     settings.PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
     monkeypatch.setattr("users.v1.mobile.verify_google_proof", proof)
@@ -67,28 +75,32 @@ def setup(settings, monkeypatch):
 
 
 def attempt(**values):
+    """Build a fresh installation and login attempt unless explicitly overridden."""
     return {
-        **dict(
-            installation_secret=secrets.token_urlsafe(32),
-            login_seq=1,
-            login_attempt_id=str(uuid.uuid4()),
-            id_token="one",
-            device=dict(device_id=str(uuid.uuid4()), platform="ios"),
-        ),
+        **{
+            "installation_secret": secrets.token_urlsafe(32),
+            "login_seq": 1,
+            "login_attempt_id": str(uuid.uuid4()),
+            "id_token": "one",
+            "device": {"device_id": str(uuid.uuid4()), "platform": "ios"},
+        },
         **values,
     }
 
 
 def post(route, data, device=None):
+    """Send a body credential without bearer authentication."""
     return APIClient().post(BASE + route, data, format="json", HTTP_X_DEVICE_ID=device or "")
 
 
 def access(pair, did):
+    """Request the profile using the supplied access token and device binding."""
     return APIClient().get(BASE + "me/", HTTP_X_DEVICE_ID=did, HTTP_AUTHORIZATION="Bearer " + pair["access"])
 
 
 @pytest.fixture
 def session():
+    """Sign in and return the original attempt, response and installation ID."""
     data = attempt()
     result = post(LOGIN, data)
     assert result.status_code == 200, result.data
@@ -96,10 +108,12 @@ def session():
 
 
 def credentials(data, pair):
-    return dict(refresh=pair["refresh"], installation_secret=data["installation_secret"])
+    """Pair a refresh token with its installation secret."""
+    return {"refresh": pair["refresh"], "installation_secret": data["installation_secret"]}
 
 
 def test_login_order_replay_and_replacement(session):
+    """Verify that only the winning login can recover its credentials."""
     data, pair, did = session
     assert post(LOGIN, data).data == pair
     assert post(LOGIN, {**data, "id_token": "two"}).data["code"] == "idempotency_conflict"
@@ -118,6 +132,7 @@ def test_login_order_replay_and_replacement(session):
 
 @pytest.mark.parametrize("secret", [None, "malformed", secrets.token_urlsafe(32)])
 def test_impersonation(session, secret):
+    """A second subject with the device UUID alone cannot displace the original owner."""
     data, pair, did = session
     UserDevice.objects.update(push_token="held")
     for route, body in [
@@ -137,6 +152,7 @@ def test_impersonation(session, secret):
 
 @pytest.mark.parametrize("same", [True, False])
 def test_first_login_race(same):
+    """Serialize first registration before admitting a competing attempt."""
     first = attempt()
     other = attempt(device=first["device"], login_seq=2, id_token="two")
     if same:
@@ -152,6 +168,7 @@ def test_first_login_race(same):
 
 
 def test_lapsed_relogin(session):
+    """Close expired rows before inserting a replacement."""
     data, _, _ = session
     DeviceSession.objects.update(refresh_expires_at=timezone.now())
     assert post(LOGIN, {**data, "login_seq": 2, "login_attempt_id": str(uuid.uuid4())}).status_code == 200
@@ -159,6 +176,7 @@ def test_lapsed_relogin(session):
 
 
 def test_concurrent_rotation_and_grace(session):
+    """Return one pair under contention and revoke reuse beyond grace."""
     data, pair, did = session
 
     def refresh():
@@ -177,6 +195,7 @@ def test_concurrent_rotation_and_grace(session):
 
 
 def test_stale_expired_refresh_preserves_live_family(session):
+    """An expired predecessor must leave the current family and its push token alone."""
     data, pair, did = session
     old = MobileRefreshToken(pair["refresh"])
     new = post(REFRESH, credentials(data, pair), did)
@@ -191,11 +210,16 @@ def test_stale_expired_refresh_preserves_live_family(session):
 
 
 def test_reattest_replay_rotation(session):
+    """Match proof replay by family and recovery fields across token rotation."""
     data, pair, did = session
     body = dict(
         credentials(data, pair),
         id_token="one:fresh",
-        push_recovery=dict(operation_id=str(uuid.uuid4()), recovery_id=str(uuid.uuid4()), token_hash="a" * 64),
+        push_recovery={
+            "operation_id": str(uuid.uuid4()),
+            "recovery_id": str(uuid.uuid4()),
+            "token_hash": "a" * 64,
+        },
     )
 
     def confirm(values):
@@ -217,6 +241,7 @@ def test_reattest_replay_rotation(session):
 
 
 def test_offline_logout(session):
+    """Deferred sign-out cannot invalidate the next family."""
     data, pair, did = session
     body = {key: pair[key] for key in ("session_id", "revoke_credential")}
     assert post("logout/revoke/", dict(body, revoke_credential="bad")).status_code == 401
@@ -233,7 +258,7 @@ def test_offline_logout(session):
 
 @pytest.fixture
 def reviewer(settings):
-    from django.contrib.auth.models import Group
+    """Provision a synthetic account on the isolated origin."""
 
     settings.REVIEW_ENVIRONMENT = True
     settings.VPN_CIDRS = ["127.0.0.0/8"]
@@ -244,6 +269,8 @@ def reviewer(settings):
 
 
 def test_reviewer_cap_and_expiry(reviewer):
+    """Concurrent sign-ins evict the oldest reviewer and honor the account deadline."""
+
     def sign_in(address="127.0.0.1"):
         return APIClient().post(
             BASE + REVIEW,
@@ -262,13 +289,16 @@ def test_reviewer_cap_and_expiry(reviewer):
     assert DeviceSession.objects.latest("created").expires_hard_at == reviewer.profile.reviewer_expires_at
     UserProfile.objects.update(reviewer_expires_at=timezone.now())
     result = post(
-        REFRESH, dict(refresh=first.data["refresh"], installation_secret="bad"), first.data["device"]["device_id"]
+        REFRESH,
+        {"refresh": first.data["refresh"], "installation_secret": "bad"},
+        first.data["device"]["device_id"],
     )
     assert result.data["code"] == "installation_mismatch"
     assert access(first.data, first.data["device"]["device_id"]).data["code"] == "session_expired_hard"
 
 
 def test_prefix_lock(reviewer):
+    """Lock failed attempts by network prefix without blocking a different reviewer location."""
     for _ in range(5):
         response = post(REVIEW, attempt(email=reviewer.email, password="wrong"))
     assert response.data["code"] == "reviewer_locked"
@@ -287,8 +317,7 @@ def test_prefix_lock(reviewer):
 
 
 def test_review_license_limit_and_revocation(reviewer):
-    from events.models import DownloadLicense
-    from users.errors import MobileError
+    """Serialize the final licence slot and release rights on denial."""
 
     data = attempt(email=reviewer.email, password="example")
     pair = post(REVIEW, data).data
@@ -314,11 +343,12 @@ def test_review_license_limit_and_revocation(reviewer):
     for _ in range(19):
         assert create() == "ok"
     assert sorted(race(create, create)) == ["ok", "reviewer_cap_reached"]
-    assert post("logout/", dict(refresh=pair["refresh"])).status_code == 204
+    assert post("logout/", {"refresh": pair["refresh"]}).status_code == 204
     assert DownloadLicense.objects.filter(revision=2, revoke_reason="logout").count() == 20
 
 
 def test_refresh_denials(session):
+    """Hard expiry takes precedence over ordinary expiry."""
     data, pair, did = session
     DeviceSession.objects.update(refresh_expires_at=timezone.now(), expires_hard_at=timezone.now())
     response = post(REFRESH, credentials(data, pair), did)
@@ -327,7 +357,7 @@ def test_refresh_denials(session):
 
 
 def test_stale_device_cleanup(session):
-    from users.tasks import expire_stale_sessions
+    """A stale session cannot retain a live registration after cleanup."""
 
     data, pair, did = session
     DeviceSession.objects.update(refresh_expires_at=timezone.now())
@@ -340,6 +370,8 @@ def test_stale_device_cleanup(session):
 
 
 def test_reattest_proof_race():
+    """Only one recovery request may consume a signed proof under contention."""
+
     def prepare():
         data = attempt()
         pair = post(LOGIN, data).data
@@ -353,18 +385,20 @@ def test_reattest_proof_race():
 
 
 def test_reject_wrong_issuer_and_mixed_credentials(session):
+    """Reject cross-origin and mixed claims without consuming a valid family."""
     data, pair, did = session
     token = MobileRefreshToken(pair["refresh"])
     token["iss"] = "https://foreign.example"
     assert post(REFRESH, dict(credentials(data, pair), refresh=str(token)), did).data["code"] == "token_invalid"
-    assert access(dict(access=str(token.access_token)), did).data["code"] == "token_invalid"
+    assert access({"access": str(token.access_token)}, did).data["code"] == "token_invalid"
     mixed = MobileRefreshToken(pair["refresh"]).access_token
     mixed["user_id"] = mixed["uid"]
-    assert access(dict(access=str(mixed)), did).data["code"] == "token_invalid"
+    assert access({"access": str(mixed)}, did).data["code"] == "token_invalid"
     assert post(REFRESH, credentials(data, pair), did).status_code == 200
 
 
 def test_deactivation_releases_registration_and_revokes_families(session):
+    """Reactivation must not restore old credentials."""
     _, pair, did = session
     post(LOGIN, attempt())
     UserDevice.objects.filter(pk=did).update(push_token="token")
@@ -380,6 +414,7 @@ def test_deactivation_releases_registration_and_revokes_families(session):
 
 
 def test_login_requires_replay_configuration(settings):
+    """Missing encryption configuration cannot leave a committed login."""
     settings.MOBILE_REPLAY_KEY = None
     response = post(LOGIN, attempt())
     assert response.status_code == 503 and response["Retry-After"] == "60"
@@ -387,6 +422,7 @@ def test_login_requires_replay_configuration(settings):
 
 
 def test_review_rejects_registration_material(reviewer):
+    """Never accept remote notification credentials on the review origin."""
     data = attempt(email=reviewer.email, password="example")
     data["device"]["push_token"] = "device"
     assert post(REVIEW, data).status_code == 400

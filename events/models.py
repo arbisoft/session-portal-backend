@@ -170,7 +170,7 @@ class Event(models.Model):
             claim.event = self
             claim.save(update_fields=["event"])
             return
-        from events.services.eligibility import save_event
+        from events.services.eligibility import save_event  # pylint: disable=import-outside-toplevel,cyclic-import
 
         save_event(self, args, kwargs)
 
@@ -188,7 +188,9 @@ class Event(models.Model):
 
 
 class EventSlugAlias(models.Model):
+    """Reserve each historical URL permanently, including after event deletion."""
     class Kind(models.TextChoices):
+        """Distinguish resolvable names from permanent unowned claims."""
         CANONICAL = "canonical"
         ALIAS = "alias"
         AMBIGUOUS = "ambiguous"
@@ -210,12 +212,14 @@ class EventSlugAlias(models.Model):
 
 
 class PublicationCandidate(models.Model):
+    """Mark the first eligible publication for subsequent notification delivery."""
     event = models.OneToOneField(Event, on_delete=models.CASCADE)
     created_at = models.DateTimeField(auto_now_add=True)
     processed_at = models.DateTimeField(null=True)
 
 
 class ViewReceipt(models.Model):
+    """Keep a retryable view increment result across canonical URL changes."""
     user = models.ForeignKey(User, on_delete=models.CASCADE)
     operation_id = models.UUIDField()
     event_id = models.PositiveBigIntegerField()
@@ -266,7 +270,7 @@ class VideoAsset(models.Model):
     modified = models.DateTimeField(auto_now=True)
 
     def save(self, *args, **kwargs):
-        from events.services.eligibility import save_asset
+        from events.services.eligibility import save_asset  # pylint: disable=import-outside-toplevel,cyclic-import
 
         save_asset(self, args, kwargs)
 
@@ -277,7 +281,8 @@ class VideoAsset(models.Model):
 
     @classmethod
     def create_with_status(cls, title, video_file):
-        from events.media import TranscodeError, ingest_source
+        """Persist the upload as processing before attempting normalization."""
+        from events.media import TranscodeError, ingest_source  # pylint: disable=import-outside-toplevel,cyclic-import
 
         asset = cls(title=title, video_file=video_file, status=cls.VideoStatus.PROCESSING)
         models.Model.save(asset, force_insert=True)
@@ -318,6 +323,7 @@ class VideoAsset(models.Model):
 
 
 class MediaAudit(models.Model):
+    """Record the probe result used to certify or exclude an existing source."""
     asset = models.ForeignKey(VideoAsset, on_delete=models.CASCADE, related_name="audits")
     created_at = models.DateTimeField(auto_now_add=True)
     passed = models.BooleanField()
@@ -398,6 +404,7 @@ class EventPresenter(models.Model):
 
 
 class MediaRendition(models.Model):
+    """Identify an immutable version of downloadable video content."""
     video_asset = models.ForeignKey(VideoAsset, on_delete=models.SET_NULL, null=True, related_name="renditions")
     media_version = models.PositiveIntegerField()
     kind = models.CharField(max_length=10, choices=[("mp4", "MP4"), ("hls", "HLS")])
@@ -409,6 +416,7 @@ class MediaRendition(models.Model):
     sha256 = models.CharField(max_length=64, blank=True)
 
     class Status(models.TextChoices):
+        """Track availability independently for each encoded variant."""
         PENDING = "PENDING"
         PROCESSING = "PROCESSING"
         READY = "READY"
@@ -428,6 +436,7 @@ class MediaRendition(models.Model):
 
 
 class DownloadLicense(models.Model):
+    """Scope offline rights to a session and one asset association."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4)
     transfer_id = models.UUIDField()
     user = models.ForeignKey(User, on_delete=models.CASCADE)
@@ -456,7 +465,9 @@ class DownloadLicense(models.Model):
     @transaction.atomic
     def save(self, *args, **kwargs):
         if self.session.kind == "reviewer":
-            from events.services.licenses import enforce_review_limit
+            from events.services.licenses import (  # pylint: disable=import-outside-toplevel,cyclic-import
+                enforce_review_limit,
+            )
 
             enforce_review_limit(self)
         super().save(*args, **kwargs)

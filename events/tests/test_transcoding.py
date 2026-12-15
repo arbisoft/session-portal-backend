@@ -1,3 +1,5 @@
+# pylint: disable=protected-access
+
 import errno
 import shutil
 import subprocess
@@ -376,7 +378,7 @@ class TestConvertVideoAssetsCommand:
     @pytest.fixture(autouse=True)
     def storage(self, media_storage, django_capture_on_commit_callbacks):  # pylint: disable=unused-argument
         """ Keep stored videos in a temporary directory """
-        self.callbacks = django_capture_on_commit_callbacks
+        self.callbacks = django_capture_on_commit_callbacks  # pylint: disable=attribute-defined-outside-init
 
     @staticmethod
     def stored_asset(media_storage, filename, *args):
@@ -531,7 +533,7 @@ class TestBackfillSurvivesOsErrors:
     @pytest.fixture(autouse=True)
     def storage(self, media_storage, django_capture_on_commit_callbacks):  # pylint: disable=unused-argument
         """ Keep stored videos in a temporary directory """
-        self.callbacks = django_capture_on_commit_callbacks
+        self.callbacks = django_capture_on_commit_callbacks  # pylint: disable=attribute-defined-outside-init
 
     def test_missing_ffmpeg_fails_each_asset_and_finishes(self, media_storage):
         """ Every asset is counted as failed and left alone, and the run reaches its summary """
@@ -558,7 +560,7 @@ class TestConvertAssetChangedMidway:
     @pytest.fixture(autouse=True)
     def storage(self, media_storage, django_capture_on_commit_callbacks):  # pylint: disable=unused-argument
         """ Keep stored videos in a temporary directory """
-        self.callbacks = django_capture_on_commit_callbacks
+        self.callbacks = django_capture_on_commit_callbacks  # pylint: disable=attribute-defined-outside-init
 
     @staticmethod
     def change_row(pk, how):

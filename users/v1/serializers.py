@@ -47,6 +47,7 @@ class CurrentUserSerializer(UserSearchSerializer):
     unread_notifications = serializers.SerializerMethodField()
 
     def get_unread_notifications(self, user) -> int:
+        """Count only unread rows still visible to this principal."""
         request = self.context.get("request")
         eligible = visible_events_for(user, client=client_for(request) if request else "mobile")
         return (
@@ -57,6 +58,8 @@ class CurrentUserSerializer(UserSearchSerializer):
 
 
 class DeviceSerializer(serializers.Serializer):
+    """Describe one installation without carrying provider credentials."""
+
     device_id = serializers.UUIDField()
     platform = serializers.ChoiceField(choices=["ios", "android"])
     model = serializers.CharField(max_length=64, required=False, allow_blank=True)
@@ -67,6 +70,8 @@ class DeviceSerializer(serializers.Serializer):
 
 
 class LoginSerializer(serializers.Serializer):
+    """Require an ordered attempt and installation identifier for every sign-in."""
+
     login_seq = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
     login_attempt_id = serializers.UUIDField()
     device = DeviceSerializer()
@@ -74,10 +79,14 @@ class LoginSerializer(serializers.Serializer):
 
 
 class GoogleLoginSerializer(LoginSerializer):
+    """Carry the signed Google proof without trimming it."""
+
     id_token = serializers.CharField(write_only=True, max_length=16384, trim_whitespace=False)
 
 
 class ReviewLoginSerializer(LoginSerializer):
+    """Reject remote notification material on review accounts."""
+
     def to_internal_value(self, data):
         values = super().to_internal_value(data)
         for container in (data, data["device"]):
@@ -91,24 +100,34 @@ class ReviewLoginSerializer(LoginSerializer):
 
 
 class LogoutSerializer(serializers.Serializer):
+    """Accept the refresh credential independently of access expiry."""
+
     refresh = serializers.CharField(write_only=True, max_length=4096)
 
 
 class RefreshSerializer(LogoutSerializer):
+    """Require installation binding before any rotation or reuse decision."""
+
     installation_secret = serializers.JSONField(required=False, allow_null=True, write_only=True)
 
 
 class RecoverySerializer(serializers.Serializer):
+    """Bind a pending ownership recovery to one token and operation."""
+
     operation_id = serializers.UUIDField()
     recovery_id = serializers.UUIDField()
     token_hash = serializers.RegexField(r"^[a-f0-9]{64}$")
 
 
 class ReattestSerializer(RefreshSerializer):
+    """Pair a refresh credential with a fresh proof and optional recovery."""
+
     id_token = serializers.CharField(write_only=True, max_length=16384, trim_whitespace=False)
     push_recovery = RecoverySerializer(required=False, allow_null=True)
 
 
 class RevokeSerializer(serializers.Serializer):
+    """Scope a deferred revocation to one immutable family."""
+
     session_id = serializers.UUIDField()
     revoke_credential = serializers.CharField(write_only=True, trim_whitespace=False, max_length=64)

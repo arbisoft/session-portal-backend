@@ -1,3 +1,4 @@
+# pylint: disable=protected-access
 # pylint: disable=redefined-outer-name,unused-argument,too-many-positional-arguments,missing-function-docstring
 import importlib.util
 import os
@@ -9,7 +10,7 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from django.core.files.base import ContentFile
-from django.db import connection
+from django.db import IntegrityError, connection, transaction
 from django.test.utils import CaptureQueriesContext
 from django.urls import Resolver404, resolve, reverse
 from django.utils.http import http_date, parse_http_date
@@ -469,7 +470,7 @@ class TestEventWithoutSlug:
     """ An event whose slug is NULL or blank cannot be addressed by the stream route, so it advertises no stream """
 
     def test_database_rejects_blank(self, stored):
-        from django.db import IntegrityError, transaction
+
         event = EventFactory()
         with pytest.raises(IntegrityError), transaction.atomic():
             Event._base_manager.filter(pk=event.pk).update(slug=stored)

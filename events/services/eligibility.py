@@ -12,6 +12,7 @@ from events.slugs import writable
 
 
 def touch(event):
+    """Advance the visibility epoch and enqueue only the first eligible publication."""
     event.visibility_version += 1
     if (
         not event.first_eligible_at
@@ -28,6 +29,7 @@ def touch(event):
 
 
 def save_event(event, args, kwargs):
+    """Lock existing metadata and invalidate access when its audience changes."""
     old = Event.objects.select_for_update().get(pk=event.pk)
     if old.slug != event.slug:
         raise ProtectedFieldMutationError("Use rename_event to change a slug")
@@ -83,6 +85,7 @@ def change_asset(pk, *, expected=None, **changes):
 
 @transaction.atomic
 def delete_assets(queryset):
+    """Revoke offline rights before clearing asset foreign keys."""
     ids = list(queryset.values_list("event_id", flat=True))
     events = list(Event.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
     revoke_licenses(timezone.now(), "deleted", video_asset__in=queryset)
@@ -95,13 +98,16 @@ def delete_assets(queryset):
 @transaction.atomic
 def save_asset(asset, args, kwargs):
     """Admin/model writes cannot certify a file or reset an epoch."""
-    from events.media import TranscodeError, ingest_source
+    from events.media import TranscodeError, ingest_source  # pylint: disable=import-outside-toplevel,cyclic-import
 
-    new = asset._state.adding
+    new = asset._state.adding  # pylint: disable=protected-access
     old = None if new else VideoAsset.objects.get(pk=asset.pk)
     upload = bool(
         asset.video_file
-        and (not asset.video_file._committed or (old and old.video_file.name != asset.video_file.name))
+        and (
+            not asset.video_file._committed  # pylint: disable=protected-access
+            or (old and old.video_file.name != asset.video_file.name)
+        )
     )
     if upload:
         asset.status = "PROCESSING"

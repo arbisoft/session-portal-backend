@@ -1,3 +1,4 @@
+# pylint: disable=protected-access
 import pytest
 from faker import Faker
 from rest_framework import status
@@ -8,13 +9,14 @@ from django.urls import reverse
 from django.utils import timezone
 
 from events.factories import EventFactory, PlaylistFactory, TagFactory, UserFactory, VideoAssetFactory
-from events.models import Event, VideoAsset
+from events.models import Event, EventSlugAlias, VideoAsset
 from events.v1.streaming import video_playback_type
 from events.v1.utils import get_similar_events
 from events.visibility import playable_assets, visible_events_for
 
 
 def published(**kwargs):
+    """Create a published event with a usable source."""
     event = EventFactory(**kwargs)
     VideoAssetFactory(event=event, video_file='talk.mp4')
     return event
@@ -344,6 +346,7 @@ class TestEventVideosOrdering:
     """ Test cases for the lookup shared by the detail and view count endpoints """
 
     def test_collision_does_not_share_assets(self):
+        """Events with the same title must select their own video."""
         first = published(slug='talk')
         second = published(slug='talk')
         assert first.slug != second.slug
@@ -351,7 +354,8 @@ class TestEventVideosOrdering:
 
     @pytest.mark.parametrize('route', ['recommendation', 'video-asset-detail', 'video-asset-stream'])
     def test_ambiguous_claim(self, user_client, route):
-        from events.models import EventSlugAlias
+        """Historical collisions must never resolve by primary key order."""
+
         EventSlugAlias.objects.create(slug='dup', kind='ambiguous')
         response = user_client.get(reverse(route, args=['dup']))
         assert response.status_code == 409

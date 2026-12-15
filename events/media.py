@@ -43,18 +43,19 @@ def fast_start(path):
 
 
 def inspect_media(path, *, decode=False):
+    """Check codecs and MP4 layout, optionally decoding the entire source for an audit."""
     metadata = ffmpeg.probe(str(path))
     plan = plan_conversion(metadata)
     video = next(s for s in metadata["streams"] if s["index"] == plan.video_index)
     audio = next((s for s in metadata["streams"] if s["index"] == plan.audio_index), {})
     info = metadata["format"]
-    details = dict(
-        codec=video.get("codec_name"),
-        pix_fmt=video.get("pix_fmt"),
-        audio=audio.get("codec_name"),
-        fast_start=fast_start(path),
-        duration=int(float(info["duration"])),
-    )
+    details = {
+        "codec": video.get("codec_name"),
+        "pix_fmt": video.get("pix_fmt"),
+        "audio": audio.get("codec_name"),
+        "fast_start": fast_start(path),
+        "duration": int(float(info["duration"])),
+    }
     if decode:
         result = subprocess.run(
             ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path), "-f", "null", "-"],
@@ -88,13 +89,15 @@ PROBE_ERRORS = (
 
 
 def inspect_or_fail(path, **kwargs):
+    """Represent unreadable or malformed files as failed inspections."""
     try:
         return inspect_media(path, **kwargs)
     except PROBE_ERRORS as exc:
-        return dict(compatible=False, error=type(exc).__name__)
+        return {"compatible": False, "error": type(exc).__name__}
 
 
 def audit(asset, *, dry_run=False):
+    """Record the inspection only if the source is still current."""
     details = (
         inspect_or_fail(Path(asset.video_file.path), decode=True) if asset.video_file else {"compatible": False}
     )
@@ -116,6 +119,7 @@ def audit(asset, *, dry_run=False):
 
 
 def thumbnail(asset, path, duration):
+    """Preserve a supplied poster or capture a frame one fifth into the video."""
     if asset.thumbnail:
         return asset.thumbnail.name
     try:
@@ -131,6 +135,7 @@ def thumbnail(asset, path, duration):
 
 
 def discard(asset, path):
+    """Remove an unused file while retaining the original conversion outcome."""
     try:
         path.unlink(missing_ok=True)
     except OSError:
@@ -166,13 +171,13 @@ def ingest_source(asset, path, *, backfill=False):
         raise TranscodeError("Video normalization failed")
     duration = details["duration"]
     name = original if output == source else str(output.relative_to(storage.location))
-    changes = dict(
-        video_file=name,
-        duration=duration,
-        file_size=output.stat().st_size,
-        status="READY",
-        playable_on_mobile=True,
-    )
+    changes = {
+        "video_file": name,
+        "duration": duration,
+        "file_size": output.stat().st_size,
+        "status": "READY",
+        "playable_on_mobile": True,
+    }
     if not backfill:
         changes["thumbnail"] = thumbnail(asset, output, duration)
     updated = change_asset(asset.pk, expected=expected, **changes)

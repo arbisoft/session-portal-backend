@@ -29,6 +29,8 @@ admin.site.register(User, CustomUserAdmin)
 
 
 class ProfileInline(admin.StackedInline):
+    """Allow authorized operators to set the reviewer account deadline."""
+
     model = UserProfile
     readonly_fields = ("avatar_url",)
     extra = 1
@@ -40,6 +42,8 @@ admin.site.register(MobileAppConfig)
 
 @admin.register(DeviceSession)
 class SessionAdmin(admin.ModelAdmin):
+    """Show session lifecycle information without credential material."""
+
     fields = (
         "id",
         "user",

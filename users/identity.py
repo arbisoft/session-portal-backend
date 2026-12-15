@@ -24,18 +24,19 @@ logger = logging.getLogger("asp_api")
 
 
 def advisory_lock(namespace, value):
+    """Serialize competing operations on a logical key until commit."""
     with connection.cursor() as cursor:
         cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s), hashtext(%s))", [namespace, str(value)])
 
 
-class CertificateRequest(Request):
+class CertificateRequest(Request):  # pylint: disable=too-few-public-methods
     """Cache only public Google certificates, never a token verification result."""
 
-    def __call__(self, url, **kwargs):
+    def __call__(self, url, method="GET", body=None, headers=None, timeout=5, **kwargs):
         key = "google:oauth-certificates"
         data = cache.get(key)
         if data is None:
-            response = super().__call__(url, timeout=5, **kwargs)
+            response = super().__call__(url, method=method, body=body, headers=headers, timeout=timeout, **kwargs)
             if response.status != 200:
                 raise exceptions.TransportError("Certificate service unavailable")
             data = response.data
@@ -44,6 +45,7 @@ class CertificateRequest(Request):
 
 
 def verify_google_proof(token, now):
+    """Validate a recent Google ID token and canonicalize the issuer."""
     try:
         claims = id_token.verify_oauth2_token(token, CertificateRequest(), audience=None, clock_skew_in_seconds=30)
         timestamp = int(now.timestamp())
@@ -76,6 +78,7 @@ def verify_google_proof(token, now):
 
 
 def conflict():
+    """Require human reconciliation instead of linking by email."""
     logger.error("Google identity conflict requires audited reconciliation")
     raise MobileError("identity_conflict", 409)
 
@@ -104,13 +107,13 @@ def resolve_google(claims, *, seed_user_id=None):
         else:
             if seed_user_id:
                 user = User.objects.select_for_update().get(pk=seed_user_id)
+                stale = (user.last_login or user.date_joined) < timezone.now() - timedelta(days=90)
+                quarantined = stale or user.is_staff or user.is_superuser
                 if (
-                    matches.exclude(pk=user.pk).exists()
+                    quarantined
+                    or matches.exclude(pk=user.pk).exists()
                     or user.email.lower() != email
                     or user.username.lower() != f"{email}_{sub}".lower()
-                    or user.is_staff
-                    or user.is_superuser
-                    or (user.last_login or user.date_joined) < timezone.now() - timedelta(days=90)
                 ):
                     conflict()
             elif matches.exists():

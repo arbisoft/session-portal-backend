@@ -24,14 +24,17 @@ logger = logging.getLogger("asp_api")
 
 
 def digest(value):
+    """Hash an opaque credential before storage or lookup."""
     return hashlib.sha256(value.encode()).hexdigest()
 
 
 def fingerprint(**fields):
+    """Canonicalize request fields for replay comparisons."""
     return digest(json.dumps(fields, sort_keys=True, separators=(",", ":"), default=str))
 
 
 def secret_hash(value):
+    """Require canonical base64url encoding of exactly 32 bytes."""
     if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{43}=?", value):
         raise MobileError("installation_mismatch", 409)
     raw = base64.urlsafe_b64decode(value[:43] + "=")
@@ -41,6 +44,7 @@ def secret_hash(value):
 
 
 def replay_cipher():
+    """Refuse credential issuance when the encryption key is unavailable."""
     try:
         return Fernet(settings.MOBILE_REPLAY_KEY)
     except (ValueError, TypeError) as exc:
@@ -48,11 +52,13 @@ def replay_cipher():
 
 
 def save_snapshot(key, data, ttl):
+    """Encrypt the replay payload together with its intended cache key."""
     encrypted = replay_cipher().encrypt(json.dumps([key, data]).encode())
     cache.set(key, encrypted, ttl)
 
 
 def load_snapshot(key, ttl):
+    """Return only a fresh response bound to this exact request key."""
     blob = cache.get(key)
     if not blob:
         return None
@@ -64,12 +70,14 @@ def load_snapshot(key, ttl):
 
 
 def lock_ownership(token_hash, now):
+    """Acquire the durable assignment counter for a push token."""
     return PushTokenOwnership.objects.select_for_update().get_or_create(
         push_token_hash=token_hash, defaults={"updated_at": now}
     )[0]
 
 
 def reset_registration(device, now, *, replacement=False):
+    """Clear registration state and fence stale writes from the previous session."""
     if device.push_token:
         ownership = lock_ownership(digest(device.push_token), now)
         ownership.assignment_seq += 1
@@ -87,6 +95,7 @@ def reset_registration(device, now, *, replacement=False):
 
 
 def close_family(family, now, reason, *, replacement=False):
+    """End a family without disturbing a newer registration on the same device."""
     if family.revoked_at or (family.expired_at and reason in ("expired", "replaced")):
         return
     if reason == "expired":
@@ -103,6 +112,7 @@ def close_family(family, now, reason, *, replacement=False):
 
 
 def lock_for_login(metadata, secret, reviewer):
+    """Lock affected installations and their families in deterministic order."""
     did = metadata["device_id"]
     ids = {did}
     if reviewer:
@@ -130,6 +140,7 @@ def lock_for_login(metadata, secret, reviewer):
 
 
 def replay_login(device, rows, key, request_hash, now):
+    """Return the original response only while the same family is active."""
     snapshot = load_snapshot(key, 120)
     if snapshot:
         if snapshot["hash"] != request_hash:
@@ -142,7 +153,8 @@ def replay_login(device, rows, key, request_hash, now):
 
 
 @transaction.atomic
-def login(data, *, claims=None, reviewer=None):
+def login(data, *, claims=None, reviewer=None):  # pylint: disable=too-many-locals
+    """Accept a new ordered login or replay the last committed attempt."""
     metadata = data["device"]
     secret = secret_hash(data.get("installation_secret"))
     replay_cipher()  # Validate configuration before committing a new family.
@@ -191,23 +203,23 @@ def login(data, *, claims=None, reviewer=None):
     profile = dict(
         CurrentUserSerializer(user).data, role="reviewer" if reviewer else "staff" if user.is_staff else "user"
     )
-    response = dict(
+    response = {
         **pair,
-        user=profile,
-        session_id=str(family.id),
-        revoke_credential=capability,
-        device=dict(
-            device_id=str(device.pk),
-            token_generation=device.token_generation,
-            registration_revision=device.registration_revision,
-        ),
-    )
+        "user": profile,
+        "session_id": str(family.id),
+        "revoke_credential": capability,
+        "device": {
+            "device_id": str(device.pk),
+            "token_generation": device.token_generation,
+            "registration_revision": device.registration_revision,
+        },
+    }
     transaction.on_commit(lambda: save_snapshot(key, {"response": response, "hash": request_hash}, 120))
     logger.info("Session opened device=%s family=%s user=%s", device.pk, family.pk, user.pk)
     return response
 
 
-def handle_deactivation(sender, instance, raw, **kwargs):
+def handle_deactivation(instance, raw, **kwargs):
     """Release the auth row before taking installation locks in the normal login order."""
     if not raw and not instance.is_active:
         transaction.on_commit(lambda: revoke_user_sessions(instance.pk))
@@ -215,6 +227,7 @@ def handle_deactivation(sender, instance, raw, **kwargs):
 
 @transaction.atomic
 def revoke_user_sessions(user_id):
+    """Invalidate credentials and offline rights across all installations of an inactive account."""
     sessions = DeviceSession.objects.filter(user_id=user_id, revoked_at=None)
     devices = UserDevice.objects.select_for_update().filter(pk__in=sessions.values("device_id")).order_by("pk")
     locked = {device.pk: device for device in devices}

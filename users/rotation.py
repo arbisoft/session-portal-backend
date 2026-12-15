@@ -14,6 +14,7 @@ from users.v1.serializers import ReattestSerializer
 
 
 def locked_family(payload, secret=None):
+    """Lock the installation before checking ownership of the target family."""
     try:
         device = UserDevice.objects.select_for_update().get(pk=payload["did"])
         if secret is not None and not secrets.compare_digest(secret, device.installation_secret_hash):
@@ -27,7 +28,8 @@ def locked_family(payload, secret=None):
     return family
 
 
-def attest(family, data, now):
+def attest(family, data, now):  # pylint: disable=too-many-locals
+    """Record an accepted proof once without rotating the refresh token."""
     serializer = ReattestSerializer(data=data)
     if not serializer.is_valid() and "id_token" in serializer.errors:
         raise MobileError("google_token_invalid", 400)
@@ -57,17 +59,17 @@ def attest(family, data, now):
         )
         if issued <= family.last_attested_at or (marker and issued <= marker.migrated_at):
             raise MobileError("token_ownership_conflict", 409)
-        family.push_recovery = dict(
-            recovery_id=str(recovery["recovery_id"]),
-            operation_id=str(recovery["operation_id"]),
-            token_hash=token_hash,
-            proof_digest=proof_digest,
-            token_assignment_seq=ownership.assignment_seq,
-            eviction_seq=device.push_eviction_seq,
-            expected_token_generation=device.token_generation,
-            expected_registration_revision=device.registration_revision,
-            expires_at=(min(now, issued) + timedelta(minutes=15)).isoformat(),
-        )
+        family.push_recovery = {
+            "recovery_id": str(recovery["recovery_id"]),
+            "operation_id": str(recovery["operation_id"]),
+            "token_hash": token_hash,
+            "proof_digest": proof_digest,
+            "token_assignment_seq": ownership.assignment_seq,
+            "eviction_seq": device.push_eviction_seq,
+            "expected_token_generation": device.token_generation,
+            "expected_registration_revision": device.registration_revision,
+            "expires_at": (min(now, issued) + timedelta(minutes=15)).isoformat(),
+        }
     family.last_attested_at = max(issued, family.last_attested_at)
     try:
         ReattestProofUse.objects.create(
@@ -84,6 +86,7 @@ def attest(family, data, now):
 
 
 def rotate(family, now):
+    """Replace the current JTI and store one recoverable response for its predecessor."""
     family.previous_jti = family.current_jti
     family.previous_grace_until = now + timedelta(seconds=60)
     pair = mint_pair(family, now)
@@ -96,7 +99,7 @@ def rotate(family, now):
 
 
 @transaction.atomic
-def use_refresh(payload, data, header, *, reattest=False):
+def use_refresh(payload, data, header, *, reattest=False):  # pylint: disable=too-many-return-statements
     """Return denials that must commit. Raise errors that must roll back."""
     family = locked_family(payload, secret_hash(data.get("installation_secret")))
     if header != str(family.device_id):
@@ -132,6 +135,7 @@ def use_refresh(payload, data, header, *, reattest=False):
 
 @transaction.atomic
 def logout(*, payload=None, session_id=None, revoke_credential=None):
+    """Revoke only the family identified by the refresh or offline credential."""
     if payload:
         family = locked_family(payload)
     else:

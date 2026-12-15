@@ -13,6 +13,7 @@ class EventFilter(django_filters.rest_framework.FilterSet):
     modified_after = django_filters.IsoDateTimeFilter(method="filter_modified_after")
 
     def filter_modified_after(self, queryset, _, value):
+        """Include changes to attached assets as well as event metadata."""
         changed = VideoAsset.objects.filter(event=OuterRef("pk"), modified__gt=value)
         return queryset.filter(Q(modified__gt=value) | Exists(changed))
 

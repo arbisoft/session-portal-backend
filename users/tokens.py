@@ -15,23 +15,33 @@ from users.models import REVIEWERS, DeviceSession
 
 
 class MobileAccessToken(AccessToken):
+    """Short-lived mobile bearer credential."""
+
     lifetime = timedelta(minutes=15)
 
 
 class MobileRefreshToken(RefreshToken):
+    """Sliding mobile credential with its own access lifetime."""
+
     lifetime = timedelta(days=30)
     access_token_class = MobileAccessToken
 
 
 def as_time(stamp):
+    """Convert a JWT epoch timestamp to an aware UTC value."""
     return datetime.fromtimestamp(stamp, UTC)
 
 
 def mint_pair(family, now):
     """Mobile refresh tokens are tracked by JTI, never persisted as plaintext OutstandingTokens."""
     refresh = MobileRefreshToken()
-    refresh.payload.update(iss=settings.MOBILE_JWT_ISSUER, cli="mobile", uid=family.user_id,
-                           fam=str(family.id), did=str(family.device_id))
+    refresh.payload.update(
+        iss=settings.MOBILE_JWT_ISSUER,
+        cli="mobile",
+        uid=family.user_id,
+        fam=str(family.id),
+        did=str(family.device_id),
+    )
     access = refresh.access_token
     for token in (refresh, access):
         deadline = now + token.lifetime
@@ -41,12 +51,17 @@ def mint_pair(family, now):
     family.current_jti = refresh["jti"]
     family.refresh_expires_at = as_time(refresh["exp"])
     family.last_seen_at = now
-    return dict(
-        access=str(access),
-        refresh=str(refresh),
-        access_expires_at=as_time(access["exp"]).isoformat(),
-        refresh_expires_at=family.refresh_expires_at.isoformat(),
-    )
+    return {
+        "access": str(access),
+        "refresh": str(refresh),
+        "access_expires_at": as_time(access["exp"]).isoformat(),
+        "refresh_expires_at": family.refresh_expires_at.isoformat(),
+    }
+
+
+def valid_user_id(value):
+    """Reject booleans, strings and out-of-range IDs before looking up a principal."""
+    return isinstance(value, int) and not isinstance(value, bool) and 0 < value < 2**63
 
 
 def read_refresh(raw):
@@ -65,7 +80,7 @@ def read_refresh(raw):
             payload.get("token_type") != "refresh"
             or payload.get("cli") != "mobile"
             or not isinstance(payload["exp"], int)
-            or type(payload["uid"]) is not int
+            or not valid_user_id(payload["uid"])
             or not isinstance(payload["jti"], str)
         ):
             raise ValueError
@@ -77,12 +92,14 @@ def read_refresh(raw):
 
 
 def reviewer_deadline(user):
+    """Require current group membership and reject privileged accounts."""
     if not user.is_active or user.is_staff or user.is_superuser or not user.groups.filter(name=REVIEWERS).exists():
         return None
     return getattr(getattr(user, "profile", None), "reviewer_expires_at", None)
 
 
 def family_error(family, now):
+    """Classify confirmed denials before ordinary sliding expiry."""
     if family.revoked_at:
         return "session_replaced" if family.revoke_reason == "replaced" else "token_revoked"
     if not family.user.is_active or (family.kind == "reviewer") != settings.REVIEW_ENVIRONMENT:
@@ -118,6 +135,8 @@ class WebJWTAuthentication(JWTAuthentication):
 
 
 class MobileJWTAuthentication(WebJWTAuthentication):
+    """Require the active device binding for mobile access on shared routes."""
+
     def authenticate(self, request):
         if "st" in request.query_params or "dt" in request.query_params:
             raise MobileError("token_invalid")
@@ -133,7 +152,7 @@ class MobileJWTAuthentication(WebJWTAuthentication):
         if (
             token.get("cli") != "mobile"
             or token.get("iss") != settings.MOBILE_JWT_ISSUER
-            or type(token.get("uid")) is not int
+            or not valid_user_id(token.get("uid"))
             or "user_id" in token
             or token.get("did") != request.headers.get("X-Device-Id")
         ):
@@ -152,15 +171,21 @@ class MobileJWTAuthentication(WebJWTAuthentication):
 
 
 class AccessScheme(SimpleJWTScheme):
+    """Document web-only bearer authentication."""
+
     target_class = "users.tokens.WebJWTAuthentication"
 
 
 class SharedAccessScheme(SimpleJWTScheme):
+    """Document routes accepting either access token class."""
+
     target_class = "users.tokens.MobileJWTAuthentication"
     name = "sharedAccess"
 
 
 class GrantScheme(SimpleJWTScheme):
+    """Document receiver grants and the optional web streaming credential."""
+
     target_class = "events.v1.playback.MediaAuthentication"
     name = "mediaGrant"
 

@@ -40,6 +40,7 @@ def enforce_review_limit(license_row):
 
 
 def revoke_licenses(now, reason, **scope):
+    """Invalidate each matching live licence exactly once."""
     DownloadLicense.objects.filter(revoked_at=None, deleted_at=None, **scope).update(
         revoked_at=now, revoke_reason=reason, revision=F("revision") + 1
     )

@@ -1,17 +1,20 @@
 from django.conf import settings
-from django.db.models import Exists, OuterRef, Prefetch
+from django.db.models import Exists, Max, OuterRef, Prefetch
 from django.utils import timezone
 
 from events.models import Event, EventSlugAlias, VideoAsset
 from users.errors import MobileError
-from users.tokens import reviewer_deadline
+from users.models import DeviceSession, User
+from users.tokens import family_error, reviewer_deadline
 
 
 def client_for(request):
+    """Use the authenticated session to select the catalog policy."""
     return "mobile" if getattr(request, "family", None) else "web"
 
 
 def scoped_events(user, *, client):
+    """Restrict publication and environment before applying media predicates."""
     if not user.is_active:
         return Event.objects.none()
     if settings.REVIEW_ENVIRONMENT:
@@ -22,6 +25,7 @@ def scoped_events(user, *, client):
 
 
 def playable_assets(client):
+    """Select ready files, requiring codec certification for mobile."""
     videos = VideoAsset.objects.filter(status="READY").exclude(video_file="").exclude(video_file=None)
     if client == "mobile":
         videos = videos.filter(playable_on_mobile=True)
@@ -29,15 +33,18 @@ def playable_assets(client):
 
 
 def visible_events_for(user, *, client):
+    """Apply the shared eligibility check before filtering and pagination."""
     videos = playable_assets(client)
     return scoped_events(user, client=client).filter(Exists(videos.filter(event=OuterRef("pk"))))
 
 
 def cards(queryset, client):
+    """Prefetch the same sources admitted by the visibility check."""
     return queryset.with_card_data(videos=Prefetch("videos", queryset=playable_assets(client)))
 
 
 def resolve_event_by_slug(slug, user, *, client, processing=False):
+    """Interpret a single claim without guessing the owner of a historical collision."""
     claim = EventSlugAlias.objects.filter(pk=slug).first()
     if claim and claim.kind == "ambiguous":
         raise MobileError("ambiguous_slug", 409)
@@ -58,10 +65,12 @@ def resolve_event_by_slug(slug, user, *, client, processing=False):
 
 
 def playable_asset_for(user, event, *, client):
+    """Select the first usable file under the current environment policy."""
     return playable_assets(client).filter(event=event, event__in=scoped_events(user, client=client)).first()
 
 
 def resolve_asset(request, slug):
+    """Require both a visible event and a playable source."""
     client = client_for(request)
     event = resolve_event_by_slug(slug, request.user, client=client)
     asset = playable_asset_for(request.user, event, client=client)
@@ -72,7 +81,7 @@ def resolve_asset(request, slug):
 
 
 def taxonomy(model, request):
-    from django.db.models import Max
+    """Derive browsable filters from visible events only."""
 
     events = visible_events_for(request.user, client=client_for(request))
     return (
@@ -83,8 +92,7 @@ def taxonomy(model, request):
 
 
 def authorize_grant(grant, slug):
-    from users.models import DeviceSession, User
-    from users.tokens import family_error
+    """Recheck the principal, family and current content epochs for each request."""
 
     try:
         user = User.objects.get(pk=grant["uid"], is_active=True)
@@ -99,9 +107,10 @@ def authorize_grant(grant, slug):
         raise MobileError("token_invalid") from exc
     event = resolve_event_by_slug(slug, user, client=grant["client"])
     asset = playable_asset_for(user, event, client=grant["client"])
+    if not asset:
+        raise MobileError("media_changed", 403)
     if (
-        not asset
-        or event.pk != grant["event"]
+        event.pk != grant["event"]
         or event.visibility_version != grant["visibility"]
         or asset.pk != grant["asset"]
         or str(asset.association_id) != grant["association"]

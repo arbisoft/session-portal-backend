@@ -16,14 +16,17 @@ from users.tokens import as_time, reviewer_deadline
 
 
 def encode(value):
+    """Encode grant components without query-unsafe padding."""
     return base64.urlsafe_b64encode(value).decode().rstrip("=")
 
 
 def sign(key, message):
+    """Authenticate the key identifier together with the grant payload."""
     return encode(hmac.new(key.encode(), message.encode(), hashlib.sha256).digest())
 
 
 def issue(request, asset, purpose, selector):
+    """Bind a short-lived URL to the current user, content versions and object selector."""
     now = timezone.now()
     family = getattr(request, "family", None)
     end = now + timedelta(seconds=86400 if purpose == "thumb" else min(21600, asset.duration + 7200))
@@ -32,19 +35,19 @@ def issue(request, asset, purpose, selector):
     if not family and request.auth:
         end = min(end, as_time(request.auth["exp"]))
     event = asset.event
-    grant = dict(
-        uid=request.user.pk,
-        client=client_for(request),
-        session=str(family.pk) if family and purpose != "thumb" else None,
-        event=event.pk,
-        asset=asset.pk,
-        association=str(asset.association_id),
-        visibility=event.visibility_version,
-        media=asset.media_version,
-        purpose=purpose,
-        selector=selector,
-        exp=int(end.timestamp()),
-    )
+    grant = {
+        "uid": request.user.pk,
+        "client": client_for(request),
+        "session": str(family.pk) if family and purpose != "thumb" else None,
+        "event": event.pk,
+        "asset": asset.pk,
+        "association": str(asset.association_id),
+        "visibility": event.visibility_version,
+        "media": asset.media_version,
+        "purpose": purpose,
+        "selector": selector,
+        "exp": int(end.timestamp()),
+    }
     keys = settings.MEDIA_GRANT_KEYS
     if not 1 <= len(keys) <= 2:
         raise MobileError("maintenance", 503, retry_after=60)
@@ -56,6 +59,7 @@ def issue(request, asset, purpose, selector):
 
 
 def verify(token, purpose, selector):
+    """Authenticate a grant and reject use for another media object."""
     try:
         kid, payload, signature = token.split(".")
         key = settings.MEDIA_GRANT_KEYS[kid]
@@ -76,6 +80,7 @@ def verify(token, purpose, selector):
 
 
 def safe_name(storage, name):
+    """Reject traversal and symbolic links before passing a storage key to nginx."""
     if (
         not name
         or not re.fullmatch(r"[\w .-]+(?:/[\w .-]+)*", name)
@@ -90,6 +95,7 @@ def safe_name(storage, name):
 
 
 def caption_url(request, asset):
+    """Expose WebVTT cues through the configured phase of the media rollout."""
     if not asset.captions_file or not asset.captions_file.name.lower().endswith(".vtt"):
         return None
     if settings.PROTECTED_MEDIA or settings.REVIEW_ENVIRONMENT:
@@ -100,6 +106,7 @@ def caption_url(request, asset):
 
 
 def thumbnail_paths(request, asset):
+    """Keep card paths root-relative for older web builds."""
     if not asset or not asset.thumbnail:
         return {}
     if settings.PROTECTED_MEDIA or settings.REVIEW_ENVIRONMENT:

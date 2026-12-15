@@ -18,6 +18,8 @@ from users.tokens import MobileJWTAuthentication, WebJWTAuthentication
 
 
 class PlaybackSerializer(serializers.Serializer):
+    """Describe an authorized playback source and optional cues."""
+
     event_id = serializers.IntegerField()
     video_id = serializers.IntegerField()
     media_version = serializers.IntegerField()
@@ -29,6 +31,8 @@ class PlaybackSerializer(serializers.Serializer):
 
 
 class PlaybackView(APIView):
+    """Issue a short-lived source URL for a playable event."""
+
     authentication_classes = [MobileJWTAuthentication]
     throttle_classes = [PlaybackThrottle]
     http_method_names = ["get"]
@@ -36,30 +40,33 @@ class PlaybackView(APIView):
 
     @extend_schema(responses=PlaybackSerializer)
     def get(self, request, event_slug):
+        """Issue an MP4 stream and any currently available WebVTT captions."""
         asset = resolve_asset(request, event_slug)
         path, expires = issue(request, asset, "stream", "stream/")
         caption = caption_url(request, asset)
         return Response(
-            dict(
-                event_id=asset.event_id,
-                video_id=asset.pk,
-                media_version=asset.media_version,
-                duration_s=asset.duration,
-                view_count=asset.view_count,
-                hls=None,
-                stream=dict(
-                    type="mp4",
-                    content_type=video_playback_type(asset.video_file.name),
-                    url=settings.PUBLIC_API_ORIGIN + path,
-                    expires_at=expires,
-                ),
-                captions=[dict(lang="en", label="English", url=caption)] if caption else [],
-            ),
+            {
+                "event_id": asset.event_id,
+                "video_id": asset.pk,
+                "media_version": asset.media_version,
+                "duration_s": asset.duration,
+                "view_count": asset.view_count,
+                "hls": None,
+                "stream": {
+                    "type": "mp4",
+                    "content_type": video_playback_type(asset.video_file.name),
+                    "url": settings.PUBLIC_API_ORIGIN + path,
+                    "expires_at": expires,
+                },
+                "captions": [{"lang": "en", "label": "English", "url": caption}] if caption else [],
+            },
             headers={"Cache-Control": "private, no-store"},
         )
 
 
 class MediaAuthentication(WebJWTAuthentication):
+    """Select exactly one web credential or signed object grant."""
+
     def authenticate(self, request):
         if request.method == "OPTIONS":
             return None
@@ -79,6 +86,8 @@ class MediaAuthentication(WebJWTAuthentication):
 
 
 class MediaView(APIView):
+    """Serve web streams or grant-authorized objects through either delivery path."""
+
     authentication_classes = [MediaAuthentication]
     content_negotiation_class = IgnoreClientContentNegotiation
     http_method_names = ["get", "head", "options"]
@@ -90,6 +99,7 @@ class MediaView(APIView):
         return [] if self.request.method == "OPTIONS" else super().get_permissions()
 
     def selector(self, **kwargs):
+        """Return the exact object path authenticated by the grant."""
         return "stream/"
 
     def options(self, request, *args, **kwargs):
@@ -104,9 +114,11 @@ class MediaView(APIView):
         )
 
     def file(self, asset, **kwargs):
+        """Resolve a validated selector to its storage field."""
         return asset.video_file
 
     def get(self, request, event_slug, **kwargs):
+        """Deliver a validated storage object using the trusted proxy marker when present."""
         grant = getattr(request, "granted_asset", None)
         asset = grant or resolve_asset(request, event_slug)
         field = self.file(asset, **kwargs)
@@ -131,13 +143,17 @@ class MediaView(APIView):
 
 @extend_schema(responses=OpenApiTypes.BINARY)
 class CaptionView(MediaView):
+    """Serve English WebVTT only after checking the signed language."""
+
     purpose = "caption"
     directory = "captions"
 
-    def selector(self, lang, **kwargs):
+    def selector(self, **kwargs):
+        lang = kwargs["lang"]
         return f"captions/{lang}.vtt"
 
-    def file(self, asset, lang):
+    def file(self, asset, **kwargs):
+        lang = kwargs["lang"]
         if lang != "en" or not asset.captions_file or not asset.captions_file.name.lower().endswith(".vtt"):
             raise MobileError("not_found", 404)
         return asset.captions_file
@@ -145,13 +161,17 @@ class CaptionView(MediaView):
 
 @extend_schema(responses=OpenApiTypes.BINARY)
 class ThumbnailView(MediaView):
+    """Serve an approved poster size and format from the current media version."""
+
     purpose = "thumb"
     directory = "thumbnails"
 
-    def selector(self, width, ext, **kwargs):
+    def selector(self, **kwargs):
+        width, ext = kwargs["width"], kwargs["ext"]
         return f"thumbnail/{width}.{ext}"
 
-    def file(self, asset, width, ext):
+    def file(self, asset, **kwargs):
+        width, ext = kwargs["width"], kwargs["ext"]
         if not asset.thumbnail:
             raise MobileError("not_found", 404)
         return VideoAsset.thumbnail.field.attr_class(
