@@ -228,8 +228,8 @@ def recover_media_work() -> None:
     pending = VideoAsset.objects.filter(rendition_requested_at__lte=cutoff, status="READY", playable_on_mobile=True)
     for pk, version in pending.values_list("pk", "media_version").iterator():
         generate_renditions.delay(pk, version)
-    posters = VideoAsset.objects.filter(thumbnail_requested_at__lte=cutoff).exclude(thumbnail__in=[""])
-    posters = posters.exclude(thumbnail=None)
+    posters = VideoAsset.objects.filter(thumbnail_requested_at__lte=cutoff, thumbnail__isnull=False)
+    posters = posters.exclude(thumbnail="")
     for pk in posters.values_list("pk", flat=True).iterator():
         generate_thumbnails.delay(pk)
     clean_retired()

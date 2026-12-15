@@ -115,3 +115,65 @@ def test_low_disk_and_lost_dispatch(source, django_capture_on_commit_callbacks):
     with patch.object(generate_renditions, "delay") as send:
         recover_media_work()
         send.assert_called_once_with(asset.pk, asset.media_version)
+
+
+def test_backfill_order_and_posters(source, django_capture_on_commit_callbacks):
+    """Historical sources are queued newest first and poster-only backfill skips missing images."""
+    first = change_asset(source.pk, playable_on_mobile=True, thumbnail="first.png")
+    second = change_asset(attach_file(VideoAssetFactory()).pk, playable_on_mobile=True)
+    with patch.object(generate_renditions, "delay") as send, django_capture_on_commit_callbacks(execute=True):
+        call_command("backfill_renditions", batch=1, sleep=0)
+    assert [args.args[0] for args in send.call_args_list] == [second.pk, first.pk]
+    with (
+        patch("events.tasks.generate_thumbnails.delay") as posters,
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        call_command("backfill_thumbnails")
+    posters.assert_called_once_with(first.pk)
+
+
+@pytest.mark.parametrize(
+    "height,labels", [(480, ["original"]), (1080, ["original", "540p", "720p"]), (2160, ["540p", "720p"])]
+)
+def test_source_height_boundaries(source, height, labels):
+    """The ladder never upscales or offers an oversized original."""
+    asset = change_asset(source.pk, playable_on_mobile=True)
+    details = {
+        "compatible": True,
+        "readable": True,
+        "duration": asset.duration,
+        "duration_seconds": asset.duration,
+        "height": height,
+    }
+    with (
+        patch("events.renditions.inspect_or_fail", return_value=details),
+        patch("events.renditions.claim_variant", return_value=None) as claim,
+    ):
+        generate_renditions(asset.pk, asset.media_version)
+    assert [args.args[1] for args in claim.call_args_list] == labels
+
+
+@pytest.mark.django_db(transaction=True)
+def test_replace_during_conversion(source):
+    """Replacement while encoding wins without a lock wait or stale publication."""
+    asset = change_asset(source.pk, playable_on_mobile=True)
+    details = {
+        "compatible": True,
+        "readable": True,
+        "duration": asset.duration,
+        "duration_seconds": asset.duration,
+        "height": 540,
+    }
+
+    def replace(_source, output, _info, _row):
+        assert not transaction.get_connection().in_atomic_block
+        output.write_bytes(b"superseded")
+        change_asset(asset.pk, captions_file="new.vtt")
+
+    with (
+        patch("events.renditions.inspect_or_fail", return_value=details),
+        patch("events.renditions.encode_variant", side_effect=replace),
+    ):
+        generate_renditions(asset.pk, asset.media_version)
+    assert asset.renditions.filter(status="RETIRED").count() == 2
+    assert not list(Path(MediaRendition.file.field.storage.location).glob("*.mp4"))

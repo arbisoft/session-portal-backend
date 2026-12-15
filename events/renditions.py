@@ -99,20 +99,24 @@ def claim_variant(asset: VideoAsset, label: str, height: int, rate: int) -> Medi
     )
     if row.status in ("READY", "RETIRED"):
         return None
+    if label != "original" and not row.file:
+        row.file = f"{uuid.uuid4().hex}.mp4"
     row.status = "PROCESSING"
-    row.save(update_fields=["status", "modified"])
+    row.save(update_fields=["status", "modified", "file"])
     return row
 
 
 def build_variant(row: MediaRendition, info: dict) -> bool:
     """Hash only complete outputs, disposing of superseded encodes."""
     source = Path(row.video_asset.video_file.path)
-    name = "" if row.label == "original" else f"{uuid.uuid4().hex}.mp4"
+    name = row.file.name or ""
     output = Path(row.file.storage.path(name)) if name else source
     owned = MediaRendition.objects.filter(pk=row.pk, status="PROCESSING", modified=row.modified)
     release_idle_connection()
     try:
         if name:
+            # A lost worker may have left partial output under its still-unpublished claim.
+            output.unlink(missing_ok=True)
             encode_variant(source, output, info, row)
         checksum = digest(output)
         size = output.stat().st_size
@@ -152,6 +156,9 @@ def generate(asset: VideoAsset) -> None:
         release_idle_connection()
         info = inspect_or_fail(source, decode=True)
         if not certified(info, asset.duration) or not info.get("height"):
+            asset.renditions.filter(
+                media_version=asset.media_version, kind="mp4", status="PROCESSING",
+            ).update(status="FAILED", modified=timezone.now())
             logger.error("Uncertified rendition source asset=%s", asset.pk)
             return
         height = info["height"]

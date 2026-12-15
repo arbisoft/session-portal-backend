@@ -50,8 +50,8 @@ def save_event(event, args, kwargs):
 def retire_renditions(assets) -> None:
     """Retire in the revocation transaction and unlink only owned copies after commit."""
     rows = MediaRendition.objects.filter(video_asset__in=assets).exclude(status="RETIRED")
-    rows.update(status="RETIRED", modified=timezone.now())
-    transaction.on_commit(clean_retired, robust=True)
+    if rows.update(status="RETIRED", modified=timezone.now()):
+        transaction.on_commit(clean_retired, robust=True)
 
 
 def clean_retired() -> None:
