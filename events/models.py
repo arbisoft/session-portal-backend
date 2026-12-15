@@ -9,7 +9,7 @@ from django.core.files.base import File
 from django.core.files.storage import FileSystemStorage
 from django.core.validators import FileExtensionValidator
 from django.db import models, transaction
-from django.db.models import Prefetch
+from django.db.models import Prefetch, Q
 from django.utils.deconstruct import deconstructible
 from django.utils.translation import gettext_lazy as _
 
@@ -163,6 +163,15 @@ class Event(models.Model):
 
     class Meta:
         constraints = [models.CheckConstraint(condition=~models.Q(slug=""), name="event_slug_nonempty")]
+        indexes = [
+            models.Index(fields=["status", "review_only", "-event_time", "-id"], name="event_pub_order_idx"),
+            models.Index(fields=["modified"], name="event_modified_idx"),
+            models.Index(
+                fields=["first_eligible_at"],
+                condition=Q(publication_suppressed=False, first_eligible_at__isnull=False),
+                name="event_eligible_pub_idx",
+            ),
+        ]
 
     @transaction.atomic
     def save(self, *args, **kwargs):
@@ -222,6 +231,15 @@ class PublicationCandidate(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     processed_at = models.DateTimeField(null=True)
     targets = models.JSONField(null=True)
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["created_at"],
+                condition=Q(processed_at__isnull=True),
+                name="pub_candidate_pending_idx",
+            ),
+        ]
 
 
 class ViewReceipt(models.Model):
@@ -284,6 +302,17 @@ class VideoAsset(models.Model):
     thumbnail_status = models.CharField(max_length=12, null=True, editable=False)
     created = models.DateTimeField(auto_now_add=True)
     modified = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["event", "status", "playable_on_mobile", "id"], name="video_playable_event_idx"),
+            models.Index(fields=["event", "modified"], name="video_event_modified_idx"),
+            models.Index(
+                fields=["conversion_started_at"],
+                condition=Q(status="PROCESSING"),
+                name="video_processing_started_idx",
+            ),
+        ]
 
     def save(self, *args, **kwargs):
         from events.services.eligibility import save_asset  # pylint: disable=import-outside-toplevel,cyclic-import
@@ -444,6 +473,10 @@ class MediaRendition(models.Model):
                 fields=["video_asset", "media_version", "kind", "label"], name="uniq_rendition"
             )
         ]
+        indexes = [
+            models.Index(fields=["video_asset", "media_version", "kind", "status"], name="rendition_lookup_idx"),
+            models.Index(fields=["id"], condition=Q(status="RETIRED"), name="rendition_retired_idx"),
+        ]
 
 
 class DownloadLicense(models.Model):
@@ -475,6 +508,16 @@ class DownloadLicense(models.Model):
         indexes = [
             models.Index(fields=["video_asset", "revoked_at"]),
             models.Index(fields=["session", "deleted_at"]),
+            models.Index(
+                fields=["event_id"],
+                condition=Q(revoked_at__isnull=True, deleted_at__isnull=True),
+                name="license_live_event_idx",
+            ),
+            models.Index(
+                fields=["user", "offline_valid_until"],
+                condition=Q(revoked_at__isnull=True, deleted_at__isnull=True),
+                name="license_live_user_idx",
+            ),
         ]
 
     @transaction.atomic
@@ -547,7 +590,15 @@ class WatchProgress(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["user", "event", "asset_id", "media_version"], name="uniq_progress")
         ]
-        indexes = [models.Index(fields=["user", "-server_received_at"])]
+        indexes = [
+            models.Index(fields=["user", "-server_received_at"]),
+            models.Index(
+                fields=["user", "-server_received_at", "-id"],
+                condition=Q(completed_at__isnull=True, position_s__gte=30),
+                name="progress_in_progress_idx",
+            ),
+            models.Index(fields=["server_received_at"], name="progress_received_idx"),
+        ]
 
 
 class WatchProgressSession(models.Model):
@@ -569,6 +620,7 @@ class WatchProgressSession(models.Model):
                 fields=["user", "asset_id", "media_version", "play_session_id"], name="uniq_progress_session"
             )
         ]
+        indexes = [models.Index(fields=["updated_at"], name="progress_session_updated_idx")]
 
 
 class ProgressMutationReceipt(models.Model):
@@ -606,3 +658,10 @@ class HlsPackage(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["asset", "media_version"], name="uniq_hls_package")]
+        indexes = [
+            models.Index(
+                fields=["status", "updated_at"],
+                condition=Q(status__in=["PENDING", "PROCESSING"]),
+                name="hls_active_updated_idx",
+            ),
+        ]

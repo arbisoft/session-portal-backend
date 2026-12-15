@@ -5,6 +5,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
 from django.db import connection, models, transaction
 from django.db.models import Q
+from django.db.models.functions import Upper
 
 User = get_user_model()
 PLATFORMS = [("ios", "iOS"), ("android", "Android")]
@@ -30,6 +31,7 @@ class GoogleIdentity(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["iss", "sub"], name="uniq_google_subject")]
+        indexes = [models.Index(Upper("email_at_link"), name="google_id_email_upper_idx")]
 
 
 class GoogleLinkReview(models.Model):
@@ -81,6 +83,9 @@ class UserDevice(models.Model):
     created = models.DateTimeField(auto_now_add=True)
     last_seen_at = models.DateTimeField(auto_now=True)
 
+    class Meta:
+        indexes = [models.Index(fields=["last_seen_at"], name="device_last_seen_idx")]
+
 
 class DeviceSession(models.Model):
     """Represent one rotating credential family on an installation."""
@@ -109,6 +114,11 @@ class DeviceSession(models.Model):
         indexes = [
             models.Index(fields=["user", "revoked_at", "expired_at", "refresh_expires_at"]),
             models.Index(fields=["device", "revoked_at", "expired_at"]),
+            models.Index(
+                fields=["refresh_expires_at"],
+                condition=Q(revoked_at__isnull=True, expired_at__isnull=True),
+                name="session_live_refresh_exp_idx",
+            ),
         ]
         constraints = [
             models.UniqueConstraint(
@@ -279,7 +289,10 @@ class Notification(models.Model):
     objects = NotificationManager()
 
     class Meta:
-        indexes = [models.Index(fields=["user"], condition=Q(read_at__isnull=True), name="notif_unread")]
+        indexes = [
+            models.Index(fields=["user"], condition=Q(read_at__isnull=True), name="notif_unread"),
+            models.Index(fields=["dispatch", "user"], name="notif_dispatch_user_idx"),
+        ]
         constraints = [
             models.UniqueConstraint(fields=["user", "user_seq"], name="uniq_user_seq"),
             models.UniqueConstraint(fields=["user", "dispatch"], name="uniq_recipient_dispatch"),
@@ -482,6 +495,12 @@ class PushDelivery(models.Model):
         indexes = [
             models.Index(fields=["state", "deliver_after", "next_attempt_at"]),
             models.Index(fields=["state", "lease_until"]),
+            models.Index(fields=["user", "session"], condition=Q(state="pending"), name="push_pending_owner_idx"),
+            models.Index(
+                fields=["provider", "next_attempt_at", "id"],
+                condition=Q(state="pending"),
+                name="push_pending_provider_idx",
+            ),
         ]
 
     def __str__(self):
