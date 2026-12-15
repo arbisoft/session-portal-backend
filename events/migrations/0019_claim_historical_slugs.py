@@ -51,4 +51,4 @@ def populate(apps, schema_editor):
 
 class Migration(migrations.Migration):
     dependencies = [("events", "0018_mobile_foundations")]
-    operations = [migrations.RunPython(populate)]
+    operations = [migrations.RunPython(populate, reverse_code=migrations.RunPython.noop)]

@@ -61,6 +61,7 @@ jobs:
         TEST_USE_MIGRATIONS: "1"
       run: |
         python manage.py makemigrations --check --dry-run
+        pytest -q events/tests/test_migration_roundtrip.py
         python manage.py migrate --noinput
         python manage.py spectacular --validate --fail-on-warn --file schema.yaml
     - uses: actions/upload-artifact@v4
