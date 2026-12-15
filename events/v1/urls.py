@@ -1,5 +1,6 @@
 from django.urls import path, re_path
 
+from events.v1.downloads import DownloadOptionsView
 from events.v1.playback import CaptionView, PlaybackView, ThumbnailView
 from events.v1.views import (
     EventCreateView,
@@ -16,6 +17,7 @@ from events.v1.views import (
 )
 
 urlpatterns = [
+    path("videoasset/<slug:event_slug>/download-options/", DownloadOptionsView.as_view(), name="download-options"),
     path("videoasset/<slug:event_slug>/playback/", PlaybackView.as_view(), name="playback"),
     re_path(
         r"^videoasset/(?P<event_slug>[-a-zA-Z0-9_]+)/captions/(?P<lang>[a-z]{2})\.vtt$",

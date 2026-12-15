@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import re
+import secrets
 from datetime import timedelta
 from pathlib import Path
 from urllib.parse import quote
@@ -26,11 +27,13 @@ def sign(key, message):
     return encode(hmac.new(key.encode(), message.encode(), hashlib.sha256).digest())
 
 
-def issue(request, asset, purpose, selector):
+def issue(request, asset, purpose, selector, *, license_row=None):
     """Bind a short-lived URL to the current user, content versions and object selector."""
     now = timezone.now()
     family = getattr(request, "family", None)
     end = now + timedelta(seconds=86400 if purpose == "thumb" else min(21600, asset.duration + 7200))
+    if license_row:
+        end = min(now + timedelta(days=1), license_row.offline_valid_until)
     if family and family.expires_hard_at:
         end = min(end, family.expires_hard_at, reviewer_deadline(request.user))
     if not family and request.auth:
@@ -49,14 +52,23 @@ def issue(request, asset, purpose, selector):
         "selector": selector,
         "exp": int(end.timestamp()),
     }
+    if license_row:
+        grant.update(license=str(license_row.pk), rendition=license_row.rendition_id, nonce=secrets.token_hex(12))
+    token = sign_grant(grant)
+    base = "/api/v1/" if purpose == "download" else f"/api/v1/events/videoasset/{event.slug}/"
+    param = "dt" if license_row else "st"
+    path = f"{base}{selector}?{param}={token}"
+    return path, as_time(grant["exp"])
+
+
+def sign_grant(grant: dict) -> str:
+    """Always mint with the primary key while allowing both keys during rotation."""
     keys = settings.MEDIA_GRANT_KEYS
     if not 1 <= len(keys) <= 2:
         raise MobileError("maintenance", 503, retry_after=60)
     kid = next(iter(keys))
     message = kid + "." + encode(json.dumps(grant, separators=(",", ":")).encode())
-    token = message + "." + sign(keys[kid], message)
-    path = f"/api/v1/events/videoasset/{event.slug}/{selector}?st={token}"
-    return path, as_time(grant["exp"])
+    return message + "." + sign(keys[kid], message)
 
 
 def verify(token, purpose, selector):
@@ -74,7 +86,9 @@ def verify(token, purpose, selector):
         ):
             raise ValueError
         if timezone.now().timestamp() >= grant["exp"]:
-            raise MobileError("stream_token_expired")
+            raise MobileError(
+                "download_token_expired" if purpose.startswith("download") else "stream_token_expired"
+            )
         return grant
     except (ValueError, KeyError, TypeError) as exc:
         raise MobileError("token_invalid") from exc
@@ -113,9 +127,13 @@ def thumbnail_paths(request, asset):
     if settings.PROTECTED_MEDIA or settings.REVIEW_ENVIRONMENT:
         if not asset.thumbnail.storage.exists(variant_name(asset, 640, "webp")):
             return {}
-        extension = "jpg" if request and "image/jpeg" in request.headers.get("Accept", "") and (
-            "image/webp" not in request.headers["Accept"]
-        ) else "webp"
+        extension = (
+            "jpg"
+            if request
+            and "image/jpeg" in request.headers.get("Accept", "")
+            and ("image/webp" not in request.headers["Accept"])
+            else "webp"
+        )
         return {
             f"w{width}": issue(request, asset, "thumb", f"thumbnail/{width}.{extension}")[0] for width in WIDTHS
         }
