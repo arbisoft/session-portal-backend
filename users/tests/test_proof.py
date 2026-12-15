@@ -1,7 +1,6 @@
 # pylint: disable=redefined-outer-name
 import json
 import logging
-import sys
 from datetime import UTC, datetime, timedelta
 
 import jwt
@@ -118,10 +117,10 @@ def test_sanitized_application_traceback():
     def failing_operation():
         raise ValueError(sentinel)
 
-    try:
+    with pytest.raises(ValueError) as failure:
         failing_operation()
-    except ValueError:
-        record = logging.LogRecord("asp_api", logging.ERROR, "", 1, "Operation failed", (), sys.exc_info())
+    info = (failure.type, failure.value, failure.value.__traceback__)
+    record = logging.LogRecord("asp_api", logging.ERROR, "", 1, "Operation failed", (), info)
     record.exc_text = "cached raw exception " + sentinel
     for _ in range(2):
         SafeLog().filter(record)

@@ -351,15 +351,15 @@ class TestFinalizationFileCleanup:
         session = self.finished_session(staff_client, session_for, make_video(500))
         video = media_storage / 'video_file' / f'{session.id}.mp4'
 
-        inspect = uploads._inspect_promoted
+        prepare = uploads.ready_fields
 
-        def fail_after_thumbnail(session):
-            fields = inspect(session)
+        def fail_after_thumbnail(*args):
+            fields = prepare(*args)
             UploadSession.objects.filter(pk=session.pk).update(status=UploadSession.UploadStatus.FAILED)
             return fields
 
         with patch('events.media.ffmpeg', fake_ffmpeg(90)), \
-                patch.object(uploads, '_inspect_promoted', fail_after_thumbnail), \
+                patch.object(uploads, 'ready_fields', fail_after_thumbnail), \
                 django_capture_on_commit_callbacks() as callbacks:
             result = finalize_session(session.id)
 
