@@ -4,8 +4,8 @@ from django.db.models.functions import Coalesce
 from django.forms import Textarea, TextInput
 
 from events.forms import EventAdminForm, EventPresenterForm, VideoAssetForm
-from events.models import Event, EventPresenter, Playlist, Tag, UploadSession, VideoAsset
-from events.services.eligibility import change_asset
+from events.models import Event, EventPresenter, Playlist, PublicationCandidate, Tag, UploadSession, VideoAsset
+from events.services.eligibility import change_asset, publication_targets
 from events.tasks import download_google_drive_video
 
 
@@ -110,10 +110,21 @@ class EventAdmin(admin.ModelAdmin):
     get_presenters.short_description = "Presenters"
 
     def save_model(self, request, obj, form, change):
+        form.first_publication = not change or not Event.objects.select_for_update().get(pk=obj.pk).first_eligible_at
         super().save_model(request, obj, form, change)
 
-        # Handle assignment here after Event has a valid PK
-        videoasset = form.cleaned_data.get("videoasset")
+    def save_related(self, request, form, formsets, change):
+        """Freeze first publication after the admin has saved taxonomy and presenter inlines."""
+        super().save_related(request, form, formsets, change)
+        obj = form.instance
+        if "videoasset" in form.cleaned_data:
+            self.assign_asset(obj, form.cleaned_data["videoasset"])
+        if form.first_publication:
+            PublicationCandidate.objects.filter(event=obj, processed_at=None).update(targets=publication_targets(obj))
+
+    @staticmethod
+    def assign_asset(obj, videoasset):
+        """A status-only changelist edit carries no asset field and must preserve attachments."""
         for previous in obj.videos.exclude(pk=getattr(videoasset, "pk", None)):
             change_asset(previous.pk, event_id=None)
         if videoasset:

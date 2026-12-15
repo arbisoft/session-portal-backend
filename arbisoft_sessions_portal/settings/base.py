@@ -365,6 +365,9 @@ SPECTACULAR_SETTINGS = {
 ORIGIN_ID = 'review' if REVIEW_ENVIRONMENT else os.getenv('ORIGIN_ID', 'staff-staging')
 if ORIGIN_ID not in (('review',) if REVIEW_ENVIRONMENT else ('staff-prod', 'staff-staging')):
     raise ValueError('Invalid mobile push origin')
+# HTTP client access logs include the full APNs device URL.
+LOGGING['loggers']['httpx'] = {'level': 'WARNING', 'propagate': False, 'handlers': []}
+LOGGING['loggers']['httpcore'] = {'level': 'WARNING', 'propagate': False, 'handlers': []}
 APNS_TOPIC = os.getenv('APNS_TOPIC', 'com.arbisoft.sessions')
 APNS_TEAM_ID = '' if REVIEW_ENVIRONMENT else os.getenv('APNS_TEAM_ID', '')
 APNS_KEY_ID = '' if REVIEW_ENVIRONMENT else os.getenv('APNS_KEY_ID', '')

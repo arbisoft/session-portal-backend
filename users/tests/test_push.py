@@ -16,6 +16,7 @@ from firebase_admin import exceptions, messaging
 
 from django.contrib.auth.models import Group
 from django.db import transaction
+from django.urls import reverse
 from django.utils import timezone
 
 from events.factories import TagFactory, UserFactory, VideoAssetFactory
@@ -432,3 +433,39 @@ def test_travel_and_preference_reschedule(registered, monkeypatch):
     assert PushDelivery.objects.get().deliver_after == now
     registered.client.patch(url, dict(body, value=None, base_revision=1, mutation_id=uid()), format="json")
     assert PushDelivery.objects.get().deliver_after == now
+
+
+def test_admin_publication_and_personal_test(client):
+    """The initial admin form's taxonomy is frozen after inlines and its test action targets staff alone."""
+    staff = UserFactory(is_staff=True, is_superuser=True)
+    client.force_login(staff)
+    tag = TagFactory()
+    asset = VideoAssetFactory(event=None, video_file="admin.mp4")
+    change_asset(asset.pk, playable_on_mobile=True)
+    data = {
+        "title": "Admin talk",
+        "description": "Published in the admin",
+        "event_type": "SESSION",
+        "creator": staff.pk,
+        "event_time_0": "2026-01-01",
+        "event_time_1": "12:00:00",
+        "status": "PUBLISHED",
+        "tags": [tag.pk],
+        "videoasset": asset.pk,
+        "eventpresenter_set-TOTAL_FORMS": 1,
+        "eventpresenter_set-INITIAL_FORMS": 0,
+        "eventpresenter_set-0-user": staff.pk,
+    }
+    response = client.post(reverse("admin:events_event_add"), data)
+    assert response.status_code == 302
+    candidate = PublicationCandidate.objects.get()
+    assert candidate.targets["tag"] == [tag.pk] and candidate.targets["presenter"] == [staff.pk]
+    client.post(
+        reverse("admin:events_event_changelist"),
+        {
+            "action": "send_test_notification",
+            "_selected_action": [candidate.event_id],
+            "index": 0,
+        },
+    )
+    assert Notification.objects.get().user == staff
