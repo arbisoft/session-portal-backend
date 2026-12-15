@@ -15,6 +15,7 @@ from django.contrib.auth.models import Group
 from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import connection
 from django.db.migrations.state import ProjectState
 from django.utils import timezone
@@ -399,3 +400,17 @@ def test_thumbnail_uses_stored_poster(catalog, settings, review):
         assert body(response) == b"original"
         accelerated = receiver.get(url, HTTP_X_ACCEL_CAPABLE="1")
         assert accelerated["X-Accel-Redirect"] == "/_protected/media_cors/thumbnails/" + asset.thumbnail.name
+
+
+def test_operator_rename(catalog, settings):
+    """Operators can change a canonical slug outside the write freeze and retain the old link."""
+    client, asset = catalog
+    settings.EVENT_WRITES_FROZEN = True
+    with pytest.raises(CommandError, match="unavailable"):
+        call_command("rename_event", str(asset.event_id), "New talk")
+    assert client.get(OBJECT).data["event"]["slug"] == "talk"
+    settings.EVENT_WRITES_FROZEN = False
+    call_command("rename_event", str(asset.event_id), "New talk")
+    assert client.get(OBJECT).data["event"]["slug"] == "new-talk"
+    assert EventSlugAlias.objects.get(pk="talk").kind == "alias"
+    assert EventSlugAlias.objects.get(pk="new-talk").kind == "canonical"
