@@ -18,6 +18,7 @@ from events.services.licenses import revoke_licenses
 from users.errors import MobileError
 from users.identity import advisory_lock, resolve_google
 from users.models import DeviceSession, PushTokenOwnership, UserDevice
+from users.push.revoke import enqueue_revoke
 from users.tokens import as_time, family_error, mint_pair, reviewer_deadline
 from users.v1.serializers import CurrentUserSerializer
 
@@ -126,6 +127,7 @@ def close_family(family, now, reason, *, replacement=False):
     if reason == "expired":
         family.expired_at = now
     else:
+        enqueue_revoke(family)
         family.revoked_at = now
         family.revoke_reason = reason
         revoke_licenses(now, reason, session=family)

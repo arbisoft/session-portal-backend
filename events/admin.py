@@ -55,6 +55,16 @@ class EventPresenterInline(admin.StackedInline):
 
 class EventAdmin(admin.ModelAdmin):
     """ Custom Admin for Event model """
+    actions = ["send_test_notification"]
+
+    @admin.action(description="Send test notification to me")
+    def send_test_notification(self, request, queryset):
+        """Only the requesting staff user receives test alerts."""
+        from users.push.publication import send_test  # pylint: disable=import-outside-toplevel
+
+        count = sum(send_test(request.user, event) for event in queryset)
+        self.message_user(request, f"Created {count} personal test notifications.")
+
     form = EventAdminForm
     list_display = ('title', 'event_time', 'get_view_count', 'get_presenters', 'status')
     search_fields = ('title', 'description')

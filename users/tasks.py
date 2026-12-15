@@ -9,6 +9,8 @@ from django.utils import timezone
 
 from events.models import ViewReceipt
 from users.models import DeviceRegistrationReceipt, DeviceSession, ReattestProofUse, UserDevice
+from users.push.delivery import send_due
+from users.push.publication import fan_out, repair_publications
 from users.sessions import close_family
 from users.tokens import family_error
 
@@ -43,3 +45,21 @@ def prune_credentials():
     ReattestProofUse.objects.filter(retain_until__lt=now).delete()
     for model in (DeviceRegistrationReceipt, ViewReceipt):
         model.objects.filter(created_at__lt=now - timedelta(days=31)).delete()
+
+
+@shared_task(ignore_result=True)
+def publish_notifications():
+    """Advance publication and delivery cursors independently of provider latency."""
+    fan_out()
+
+
+@shared_task(ignore_result=True)
+def repair_candidates():
+    """Recover missing recent publication work."""
+    repair_publications()
+
+
+@shared_task(ignore_result=True)
+def deliver_notifications():
+    """Send due work, including abandoned claims."""
+    send_due()

@@ -15,7 +15,7 @@ def quiet_end(preferences, zone, now):
         location = UTC
     local = now.astimezone(location)
     day = local.date()
-    if start > end and local.time() >= start:
+    if end < start <= local.time():
         day += timedelta(days=1)
     stop = datetime.combine(day, end)
     begin = datetime.combine(day - timedelta(days=int(start > end)), start)

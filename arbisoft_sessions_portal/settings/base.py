@@ -361,3 +361,24 @@ SPECTACULAR_SETTINGS = {
         'EventStatus': 'events.models.Event.EventStatus',
     }
 }
+
+ORIGIN_ID = 'review' if REVIEW_ENVIRONMENT else os.getenv('ORIGIN_ID', 'staff-staging')
+if ORIGIN_ID not in (('review',) if REVIEW_ENVIRONMENT else ('staff-prod', 'staff-staging')):
+    raise ValueError('Invalid mobile push origin')
+APNS_TOPIC = os.getenv('APNS_TOPIC', 'com.arbisoft.sessions')
+APNS_TEAM_ID = '' if REVIEW_ENVIRONMENT else os.getenv('APNS_TEAM_ID', '')
+APNS_KEY_ID = '' if REVIEW_ENVIRONMENT else os.getenv('APNS_KEY_ID', '')
+APNS_KEY_FILE = '' if REVIEW_ENVIRONMENT else os.getenv('APNS_KEY_FILE', '')
+FCM_SERVICE_ACCOUNT_FILE = '' if REVIEW_ENVIRONMENT else os.getenv('FCM_SERVICE_ACCOUNT_FILE', '')
+CELERY_BEAT_SCHEDULE.update({
+    name: {'task': f'users.tasks.{name}', 'schedule': interval, 'options': {'queue': 'push'}}
+    for name, interval in (
+        ('publish_notifications', 60), ('repair_candidates', 600), ('deliver_notifications', 60),
+    )
+})
+CELERY_TASK_ROUTES = {
+    name: {'queue': 'push'} for name in (
+        'users.tasks.publish_notifications', 'users.tasks.repair_candidates',
+        'users.tasks.deliver_notifications', 'users.push.revoke.send_revoke',
+    )
+}

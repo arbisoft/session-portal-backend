@@ -11,6 +11,16 @@ from events.services.licenses import revoke_licenses
 from events.slugs import writable
 
 
+def publication_targets(event):
+    """Freeze the original audience before later taxonomy edits or republication."""
+    return {
+        "review_only": event.review_only,
+        "tag": list(event.tags.order_by("pk").values_list("pk", flat=True)),
+        "playlist": list(event.playlists.order_by("pk").values_list("pk", flat=True)),
+        "presenter": list(event.presenters.order_by("pk").values_list("pk", flat=True)),
+    }
+
+
 def touch(event):
     """Advance the visibility epoch and enqueue only the first eligible publication."""
     event.visibility_version += 1
@@ -24,7 +34,7 @@ def touch(event):
     ):
         event.first_eligible_at = timezone.now()
         if not event.publication_suppressed:
-            PublicationCandidate.objects.get_or_create(event=event)
+            PublicationCandidate.objects.get_or_create(event=event, defaults={"targets": publication_targets(event)})
     models.Model.save(event, update_fields=["visibility_version", "first_eligible_at", "modified"])
 
 

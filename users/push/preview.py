@@ -17,18 +17,19 @@ def encode(raw):
 
 def public_key(raw, kid):
     """Reject compressed, malformed and off-curve points."""
+    raw = bytes(raw)
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,16}", kid) or len(raw) != 65 or raw[0] != 4:
         raise ValueError("Invalid preview key")
-    return ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), bytes(raw))
+    return ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), raw)
 
 
 def routing_bytes(route):
     """Bind the ciphertext to every canonical routing identifier."""
     version, origin, session, notification, event, kind = route
+    if version != "1" or origin not in ("staff-prod", "staff-staging"):
+        raise ValueError("Invalid version or origin")
     if (
-        version != "1"
-        or origin not in ("staff-prod", "staff-staging")
-        or str(UUID(session)) != session
+        str(UUID(session)) != session
         or str(UUID(notification)) != notification
         or not re.fullmatch("[1-9][0-9]*", event)
         or kind not in ("new_session", "followed_match")
