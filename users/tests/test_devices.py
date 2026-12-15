@@ -1,12 +1,13 @@
 # pylint: disable=redefined-outer-name,unused-import
 import pytest
 
-from django.db import connection
+from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from users.errors import MobileError
 from users.models import DeviceSession, PushTokenOwnership, PushTokenTombstone, ReattestProofUse
+from users.sessions import advance_ownership, digest, lock_ownership
 from users.tests.engagement import DEVICES, mobile, uid
 from users.tests.test_mobile import REFRESH, credentials, post, race
 
@@ -262,3 +263,15 @@ def test_repeated_eviction_updates_marker(mobile):
     marker = PushTokenTombstone.objects.get(prior_device_id=first.did)
     assert marker.eviction_seq == first.device.push_eviction_seq == 2
     assert marker.migrated_at == PushTokenOwnership.objects.get().updated_at
+
+
+def test_repeated_ownership_advances():
+    """Both transitions on one locked object count, and a stale CAS consumes neither."""
+    with transaction.atomic():
+        now = timezone.now()
+        counter = lock_ownership(digest("test"), now)
+        advance_ownership(counter, now, expected=0)
+        advance_ownership(counter, now)
+        with pytest.raises(MobileError):
+            advance_ownership(counter, now, expected=1)
+        assert counter.assignment_seq == PushTokenOwnership.objects.get().assignment_seq == 2

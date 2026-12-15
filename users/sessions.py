@@ -12,6 +12,7 @@ from django.conf import settings
 from django.contrib.auth.models import update_last_login
 from django.core.cache import cache
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from events.services.licenses import revoke_licenses
@@ -91,8 +92,9 @@ def advance_ownership(counter, now, expected=None):
     rows = PushTokenOwnership.objects.filter(pk=counter.pk)
     if expected is not None:
         rows = rows.filter(assignment_seq=expected)
-    if not rows.update(assignment_seq=counter.assignment_seq + 1, updated_at=now):
+    if not rows.update(assignment_seq=F("assignment_seq") + 1, updated_at=now):
         raise MobileError("token_ownership_conflict", 409)
+    counter.assignment_seq += 1
 
 
 def clear_token(device, now):
