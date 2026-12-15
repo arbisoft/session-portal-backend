@@ -504,11 +504,17 @@ def proxy(live_server, tmp_path, unused_tcp_port):
     config.write_text(
         f"""
 daemon off;
+pid logs/nginx.pid;
 error_log /dev/null;
 events {{}}
 http {{
     access_log off;
     max_ranges 1;
+    client_body_temp_path client_body;
+    proxy_temp_path proxy;
+    fastcgi_temp_path fastcgi;
+    uwsgi_temp_path uwsgi;
+    scgi_temp_path scgi;
     server {{
         listen 127.0.0.1:{unused_tcp_port};
         location / {{
@@ -538,7 +544,7 @@ http {{
         encoding="utf-8",
     )
     base = f"http://127.0.0.1:{unused_tcp_port}"
-    with subprocess.Popen(["nginx", "-p", str(tmp_path), "-c", str(config)]) as process:
+    with subprocess.Popen(["nginx", "-e", "stderr", "-p", str(tmp_path), "-c", str(config)]) as process:
         try:
             for _ in range(100):
                 try:
