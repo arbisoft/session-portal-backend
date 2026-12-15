@@ -180,7 +180,7 @@ class MediaView(APIView):
             response = stream_file_field(request, field)
         if self.purpose == "caption" and response.status_code in (200, 206):
             response["Content-Type"] = "text/vtt"
-        if (download := getattr(request, "download", None)) and response.status_code in (200, 206):
+        if download and response.status_code in (200, 206):
             response["Content-Disposition"] = "attachment"
             if self.purpose == "download":
                 response["Content-Type"] = "video/mp4"

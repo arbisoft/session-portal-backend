@@ -19,7 +19,7 @@ from events.models import MediaRendition, VideoAsset
 from events.renditions import digest
 from events.services.eligibility import change_asset
 from events.tasks import generate_renditions, generate_thumbnails, recover_media_work
-from events.tests.test_transcoding import codecs, encode, needs_ffmpeg
+from events.tests.test_transcoding import codecs, encode_mobile_mp4, needs_ffmpeg
 from events.tests.test_video_stream import attach_file
 from events.v1.transcoding import TranscodeError
 from events.v1.uploads import conversion_claim
@@ -37,18 +37,7 @@ def source(media_storage, monkeypatch):
 
 def prepare(asset, size="1280x720"):
     """Exercise certification and scheduling without running a broker."""
-    encode(
-        Path(asset.video_file.path),
-        "-c:v",
-        "libx264",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        "-movflags",
-        "+faststart",
-        size=size,
-    )
+    encode_mobile_mp4(asset.video_file.path, size)
     return ingest_source(asset, asset.video_file.path)
 
 

@@ -4,7 +4,6 @@
 import os
 import re
 from datetime import timedelta
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -23,7 +22,7 @@ from events.services.hls_lifecycle import GRANT_GRACE, MAX_FAILURES
 from events.tasks import generate_hls, prune_hls
 from events.tests.test_mobile import OBJECT, catalog
 from events.tests.test_progress import web_client
-from events.tests.test_transcoding import encode, needs_ffmpeg
+from events.tests.test_transcoding import encode_mobile_mp4, needs_ffmpeg
 from events.tests.test_video_stream import body
 from users.models import DeviceSession, MobileAppConfig, default_flags
 
@@ -55,18 +54,7 @@ def links(response):
 def test_real_package(package, tmp_path, django_capture_on_commit_callbacks):
     """First play is MP4. The same grant covers only the published object inventory."""
     client, asset = package
-    encode(
-        Path(asset.video_file.path),
-        "-c:v",
-        "libx264",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        "-movflags",
-        "+faststart",
-        size="960x540",
-    )
+    encode_mobile_mp4(asset.video_file.path, "960x540")
     (tmp_path / "cue.vtt").write_text("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello\n", encoding="utf-8")
     asset = change_asset(asset.pk, duration=2, captions_file="cue.vtt")
     with patch.object(generate_hls, "apply_async") as queued, django_capture_on_commit_callbacks(execute=True):

@@ -90,10 +90,18 @@ def convert_attachment(asset, changes):
         changes["captions_source"] = asset.captions_file.name
 
 
-def touch_associations(events, asset, replacement):
+def convert_new_attachment(asset):
+    """New assets need a storage key and primary key before converting the first attachment."""
+    if asset.captions_file and asset.captions_file.name.lower().endswith(".srt"):
+        asset.captions_source = asset.captions_file.name
+        asset.captions_file = converted_name(asset.pk, asset.captions_file)
+        models.Model.save(asset, update_fields=["captions_file", "captions_source"])
+
+
+def touch_associations(events, asset):
     """Invalidate both sides of a move and schedule the newly playable recording."""
     for event in events:
-        if event.first_eligible_at and event.pk == asset.event_id and replacement:
+        if event.first_eligible_at and event.pk == asset.event_id and asset.playable_on_mobile:
             queue_current(event)
         touch(event)
 
@@ -170,7 +178,7 @@ def change_asset(pk, *, expected=None, **changes):
     if changed:
         packages = HlsPackage.objects.filter(asset_id=pk)
         retire(packages.exclude(media_version=asset.media_version) if asset.playable_on_mobile else packages)
-        touch_associations(events, asset, asset.playable_on_mobile)
+        touch_associations(events, asset)
     else:
         for event in events:
             models.Model.save(event, update_fields=["modified"])
@@ -216,10 +224,7 @@ def save_asset(asset, args, kwargs):
         models.Model.save(asset, *args, **kwargs)
         if asset.thumbnail:
             request_media_work(asset, "thumbnail")
-        if asset.captions_file and asset.captions_file.name.lower().endswith(".srt"):
-            asset.captions_source = asset.captions_file.name
-            asset.captions_file = converted_name(asset.pk, asset.captions_file)
-            models.Model.save(asset, update_fields=["captions_file", "captions_source"])
+        convert_new_attachment(asset)
     else:
         fields = kwargs.get("update_fields")
         changes = {}

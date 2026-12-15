@@ -232,6 +232,13 @@ def encode(path, *args, size='320x240'):
     return path
 
 
+def encode_mobile_mp4(path, size):
+    """Give rendition and HLS workers the same certified input format."""
+    return encode(
+        path, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", size=size,
+    )
+
+
 def codecs(path):
     """ Codec names, pixel format and container of a file, as a browser would meet them """
     info = ffmpeg.probe(str(path))

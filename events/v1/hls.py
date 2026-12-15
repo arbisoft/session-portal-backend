@@ -82,7 +82,7 @@ class HlsView(MediaView):
     def selector(self, **kwargs):
         return MASTER
 
-    def get(self, request, event_slug, **kwargs):
+    def get(self, request, event_slug=None, **kwargs):
         """Use the BE-0 delivery path for bytes and rewrite playlists inside Django."""
         asset = request.granted_asset
         family_id = request.auth["session"]

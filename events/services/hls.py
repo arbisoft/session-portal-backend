@@ -92,7 +92,7 @@ def enqueue(asset_id, version):
     )
     if not created and not retry_package(package):
         return
-    transaction.on_commit(partial(dispatch, asset_id, version))
+    transaction.on_commit(partial(dispatch, asset_id, version), robust=True)
 
 
 def published(event_id):
