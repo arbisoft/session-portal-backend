@@ -38,20 +38,32 @@ def routing_bytes(route):
     return "|".join(route).encode()
 
 
-def seal(pubkey, kid, routing_tuple, content):
-    """Encrypt one preview with an independent ephemeral P-256 key and AES-GCM nonce."""
-    aad = routing_bytes(routing_tuple)
-    ephemeral = ec.generate_private_key(ec.SECP256R1())
-    shared = ephemeral.exchange(ec.ECDH(), public_key(pubkey, kid))
-    key = HKDF(algorithm=hashes.SHA256(), length=32, salt=bytes(32), info=b"sp-push-v1|" + aad).derive(shared)
-    nonce = os.urandom(12)
-    raw = json.dumps(content, ensure_ascii=False, separators=(",", ":")).encode()
+def derive_key(shared: bytes, aad: bytes) -> bytes:
+    """Derive the route-specific AES-256 key from the 32-byte ECDH x coordinate."""
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=bytes(32), info=b"sp-push-v1|" + aad).derive(shared)
+
+
+def seal_bytes(
+    recipient: ec.EllipticCurvePublicKey, aad: bytes, raw: bytes, ephemeral: ec.EllipticCurvePrivateKey, nonce: bytes
+) -> dict:
+    """Deterministic wire primitive. Only seal() supplies randomness for live traffic."""
+    if len(nonce) != 12:
+        raise ValueError("Expected a 96-bit preview nonce")
+    key = derive_key(ephemeral.exchange(ec.ECDH(), recipient), aad)
     point = ephemeral.public_key().public_bytes(
         serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
     )
     return {
-        "kid": kid,
         "epk": encode(point),
         "iv": encode(nonce),
         "ct": encode(AESGCM(key).encrypt(nonce, raw, aad)),
     }
+
+
+def seal(pubkey, kid, routing_tuple, content):
+    """Encrypt one preview with an independent ephemeral P-256 key and AES-GCM nonce."""
+    recipient = public_key(pubkey, kid)
+    aad = routing_bytes(routing_tuple)
+    raw = json.dumps(content, ensure_ascii=False, separators=(",", ":")).encode()
+    ephemeral = ec.generate_private_key(ec.SECP256R1())
+    return {"kid": kid, **seal_bytes(recipient, aad, raw, ephemeral, os.urandom(12))}
