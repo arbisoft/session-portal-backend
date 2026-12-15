@@ -16,6 +16,7 @@ from django.urls import reverse
 
 from events.factories import EventFactory, PlaylistFactory, TagFactory, UserFactory, VideoAssetFactory
 from events.models import Event, EventPresenter, Tag, VideoAsset
+from events.tasks import normalise_upload
 from events.tests.test_apis import make_playable
 from events.v1.serializers import EVENT_DESCRIPTION_MAX_LENGTH, EventCreateSerializer
 
@@ -221,28 +222,30 @@ class TestVideoAssetCreateAPI:
         assert not VideoAsset.objects.exists()
 
     @pytest.mark.usefixtures('media_storage')
-    def test_upload_is_marked_ready_after_processing(self, staff_client):
-        """ The upload is processed synchronously, so it must not be left in PROCESSING """
-        with patch('events.media.ffmpeg', fake_ffmpeg(duration=125.4)):
-            response = staff_client.post(reverse('video-asset-create'), self.upload(), format='multipart')
-
+    def test_upload_waits_for_commit(self, staff_client, django_capture_on_commit_callbacks):
+        """The response is available before the media worker begins."""
+        with patch.object(normalise_upload, 'apply_async') as dispatch, patch('events.media.ffmpeg') as probe:
+            with django_capture_on_commit_callbacks(execute=True):
+                response = staff_client.post(reverse('video-asset-create'), self.upload(), format='multipart')
+                dispatch.assert_not_called()
+            probe.probe.assert_not_called()
+            dispatch.assert_called_once_with(args=[response.data['id']], queue='media')
         assert response.status_code == status.HTTP_201_CREATED
-        assert response.data['status'] == VideoAsset.VideoStatus.READY
-        video_asset = VideoAsset.objects.get(pk=response.data['id'])
-        assert video_asset.status == VideoAsset.VideoStatus.READY
-        assert video_asset.duration == 125
+        assert response.data['status'] == VideoAsset.VideoStatus.PROCESSING
+        asset = VideoAsset.objects.get(pk=response.data['id'])
+        assert asset.status == VideoAsset.VideoStatus.PROCESSING
+        with patch('events.media.ffmpeg', fake_ffmpeg(duration=125.4)):
+            normalise_upload(asset.pk)
+        asset.refresh_from_db()
+        assert asset.status == VideoAsset.VideoStatus.READY and asset.duration == 125
 
     @pytest.mark.usefixtures('media_storage')
-    def test_upload_is_marked_failed_when_probing_fails(self, staff_client):
-        """ A file that ffmpeg cannot read must not be reported as ready """
-        broken = fake_ffmpeg(duration=0)
-        broken.probe.side_effect = ffmpeg.Error('ffprobe', b'', b'invalid data')
-
-        with patch('events.media.ffmpeg', broken):
-            response = staff_client.post(reverse('video-asset-create'), self.upload(), format='multipart')
-
+    def test_unreadable_upload_fails_in_worker(self, staff_client):
+        """A malformed source settles as failed without blocking the upload."""
+        response = staff_client.post(reverse('video-asset-create'), self.upload(), format='multipart')
         assert response.status_code == status.HTTP_201_CREATED
-        assert response.data['status'] == VideoAsset.VideoStatus.FAILED
+        assert response.data['status'] == VideoAsset.VideoStatus.PROCESSING
+        normalise_upload(response.data['id'])
         assert VideoAsset.objects.get(pk=response.data['id']).status == VideoAsset.VideoStatus.FAILED
 
 
@@ -317,7 +320,10 @@ class TestEventCreateAPI:
     def processed_video_asset():
         """ Build an unassigned video asset whose file has already been probed and thumbnailed """
         with patch('events.media.ffmpeg', fake_ffmpeg(duration=90)):
-            return VideoAssetFactory(event=None, video_file=SimpleUploadedFile('session.mp4', b'fake video content'))
+            asset = VideoAssetFactory(event=None, video_file=SimpleUploadedFile('session.mp4', b'fake video content'))
+            normalise_upload(asset.pk)
+            asset.refresh_from_db()
+            return asset
 
     @staticmethod
     def thumbnail_image():

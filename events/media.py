@@ -147,7 +147,7 @@ def ingest_source(asset, path, *, backfill=False):
     source = Path(path)
     storage = asset.video_file.storage
     original = asset.video_file.name
-    expected = {"video_file": original, "media_version": asset.media_version}
+    expected = {"video_file": original, "media_version": asset.media_version, "status": asset.status}
     output = source
     details = inspect_or_fail(source)
     if not details["compatible"]:

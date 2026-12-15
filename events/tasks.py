@@ -128,3 +128,14 @@ def normalise_asset(pk):
     asset = VideoAsset.objects.filter(pk=pk, status="READY", playable_on_mobile=False).first()
     if asset and asset.video_file:
         ingest_source(asset, asset.video_file.path, backfill=True)
+
+
+@shared_task
+def normalise_upload(pk):
+    """Convert a committed upload outside row locks and ignore settled deliveries."""
+    asset = VideoAsset.objects.filter(pk=pk, status="PROCESSING").first()
+    if asset and asset.video_file:
+        try:
+            ingest_source(asset, asset.video_file.path)
+        except TranscodeError:
+            logging.getLogger("asp_api").warning("Upload normalization failed or superseded asset=%s", pk)

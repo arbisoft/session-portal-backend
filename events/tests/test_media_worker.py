@@ -1,0 +1,53 @@
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection, connections, transaction
+
+from events.factories import VideoAssetFactory
+from events.models import Event, VideoAsset
+from events.tasks import normalise_upload
+from events.tests.test_transcoding import encode
+
+
+def lock_rows(asset):
+    """A distinct connection must be able to lock both rows during conversion."""
+    try:
+        with transaction.atomic():
+            Event.objects.select_for_update(nowait=True).get(pk=asset.event_id)
+            VideoAsset.objects.select_for_update(nowait=True).get(pk=asset.pk)
+    finally:
+        connections.close_all()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_admin_replacement_converts_after_commit(media_storage):
+    """An admin replacement releases both row locks before the worker transcodes."""
+    asset = VideoAssetFactory(video_file="previous.mp4")
+    source = media_storage / "source.avi"
+    encode(source, "-c:v", "mpeg4", "-c:a", "libmp3lame")
+
+    def convert(path, output):
+        assert not connection.in_atomic_block
+        with ThreadPoolExecutor(1) as pool:
+            pool.submit(lock_rows, asset).result(timeout=10)
+        assert path == Path(asset.video_file.path)
+        encode(output, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart")
+
+    with patch("events.media.make_web_playable", side_effect=convert) as converter:
+        with patch.object(normalise_upload, "apply_async") as dispatch:
+            with transaction.atomic():
+                asset.video_file = SimpleUploadedFile("source.avi", source.read_bytes())
+                asset.save()
+                dispatch.assert_not_called()
+                assert asset.status == "PROCESSING" and not asset.playable_on_mobile
+            dispatch.assert_called_once_with(args=[asset.pk], queue="media")
+        converter.assert_not_called()
+        normalise_upload(asset.pk)
+        normalise_upload(asset.pk)
+        converter.assert_called_once()
+    asset.refresh_from_db()
+    assert asset.status == "READY" and asset.playable_on_mobile

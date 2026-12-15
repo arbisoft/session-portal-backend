@@ -282,10 +282,10 @@ class VideoAssetCreateSerializer(serializers.ModelSerializer):
         read_only_fields = ("id", "title", "status")
 
     def create(self, validated_data):
-        """Create the asset and mark it READY or FAILED"""
+        """Store the source and queue normalization after commit."""
         filename = validated_data["video_file"].name
         title = os.path.splitext(os.path.basename(filename))[0]
-        return VideoAsset.create_with_status(title, validated_data["video_file"])
+        return VideoAsset.objects.create(title=title, video_file=validated_data["video_file"], status="PROCESSING")
 
 
 class EventCreateSerializer(serializers.ModelSerializer):
