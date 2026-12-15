@@ -3,7 +3,6 @@
 import logging
 import uuid
 from datetime import datetime, timedelta
-from functools import partial
 
 from django.conf import settings
 from django.db import models, transaction
@@ -245,7 +244,13 @@ def request_media_work(asset: VideoAsset, kind: str, *, replace: bool = False) -
     for field, value in fields.items():
         setattr(asset, field, value)
     models.Model.save(asset, update_fields=fields)
-    transaction.on_commit(partial(dispatch_media_work, asset.pk, kind, now), robust=True)
+    pk = asset.pk
+
+    def send() -> None:
+        """Django logs the callback's qualified name when a robust dispatch fails."""
+        dispatch_media_work(pk, kind, now)
+
+    transaction.on_commit(send, robust=True)
 
 
 def due_media_work(kind: str, now: datetime):
