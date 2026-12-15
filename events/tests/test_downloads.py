@@ -526,6 +526,15 @@ http {{
             proxy_set_header Host localhost;
             proxy_pass {live_server.url.replace("localhost", "127.0.0.1")};
         }}
+        location /_protected/media_cors/hls/ {{
+            internal;
+            alias {tmp_path}/hls/;
+            add_header X-Test-HLS-Accelerated 1 always;
+            types {{ video/mp4 mp4; video/iso.segment m4s; text/vtt vtt; }}
+            add_header Access-Control-Allow-Origin "*" always;
+            add_header Access-Control-Expose-Headers "Content-Length, Content-Range, Accept-Ranges" always;
+            add_header Cache-Control "private, no-store" always;
+        }}
         location /_protected/media_cors/videos/ {{
             internal;
             alias {tmp_path}/video_file/;

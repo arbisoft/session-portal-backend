@@ -3,11 +3,13 @@
 # pylint: disable=redefined-outer-name,unused-import
 import os
 import re
+import shutil
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+import requests
 from rest_framework.test import APIClient
 
 from django.core.files.storage import FileSystemStorage
@@ -20,6 +22,7 @@ from events.services.eligibility import change_asset
 from events.services.hls import MASTER, Status, enqueue, published
 from events.services.hls_lifecycle import GRANT_GRACE, MAX_FAILURES
 from events.tasks import generate_hls, prune_hls
+from events.tests.test_downloads import PROXY_TIMEOUT, proxy, unused_tcp_port
 from events.tests.test_mobile import OBJECT, catalog
 from events.tests.test_progress import web_client
 from events.tests.test_transcoding import encode_mobile_mp4, needs_ffmpeg
@@ -279,3 +282,43 @@ def test_caption_reuses_ladder(package, tmp_path):
     assert HlsPackage.objects.get(status=Status.READY).inventory == {"360": 1, "540": 1}
     replacement = change_asset(asset.pk, video_file="other.mp4", captions_file="cue.vtt", playable_on_mobile=True)
     assert not HlsPackage.objects.filter(asset=asset, reuse_for_version=replacement.media_version).exists()
+
+
+@needs_ffmpeg
+@pytest.mark.skipif(not shutil.which("nginx"), reason="Requires nginx on PATH")
+@pytest.mark.django_db(transaction=True)
+def test_proxy_hls(package, proxy, settings, tmp_path):
+    """Follow the signed playlists through nginx and compare accelerated bytes with ffmpeg output."""
+    client, asset = package
+    encode_mobile_mp4(asset.video_file.path, "960x540")
+    (tmp_path / "cue.vtt").write_text("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello\n", encoding="utf-8")
+    asset = change_asset(asset.pk, duration=2, captions_file="cue.vtt")
+    enqueue(asset.pk, asset.media_version)
+    generate_hls(asset.pk, asset.media_version)
+    tree = tmp_path / "hls" / str(asset.pk) / str(asset.media_version)
+
+    def fetch(remote, mime, byte_range=None):
+        headers = {"Range": byte_range} if byte_range else {}
+        local = remote.replace(settings.PUBLIC_API_ORIGIN, proxy)
+        response = requests.get(local, headers=headers, timeout=PROXY_TIMEOUT)
+        assert response.status_code == (206 if byte_range else 200)
+        assert response.headers["Content-Type"] == mime
+        assert response.headers["Access-Control-Allow-Origin"] == "*"
+        if mime != "application/vnd.apple.mpegurl":
+            assert response.headers["X-Test-HLS-Accelerated"] == "1"
+        return response
+
+    def playlist(remote):
+        response = fetch(remote, "application/vnd.apple.mpegurl")
+        assert response.content.startswith(b"#EXTM3U")
+        return re.findall(r'https://[^"\s]+', response.text)
+
+    sub, low = playlist(client.get(PLAY, **HEADERS).data["hls"]["url"])[:2]
+    init, segment = playlist(low)
+    assert fetch(init, "video/mp4").content == (tree / "360/init.mp4").read_bytes()
+    assert fetch(playlist(sub)[0], "text/vtt").content == (tree / "sub/fileSequence0.vtt").read_bytes()
+    data = (tree / "360/0.m4s").read_bytes()
+    assert fetch(segment, "video/iso.segment").content == data
+    partial = fetch(segment, "video/iso.segment", "bytes=4-63")
+    assert partial.headers["Content-Range"] == f"bytes 4-63/{len(data)}"
+    assert partial.content == data[4:64]
