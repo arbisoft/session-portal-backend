@@ -7,6 +7,8 @@ from rest_framework.test import APIClient
 from django.core.cache import cache
 from django.utils import timezone
 
+from events.factories import EventFactory, VideoAssetFactory
+from events.services.eligibility import change_asset
 from users.models import DeviceSession, UserDevice
 from users.sessions import digest
 from users.tests.test_mobile import LOGIN, attempt, credentials, post, proof
@@ -101,3 +103,12 @@ class Phone:
         )
         assert post("reattest/", body, self.did).status_code == 204
         return body, data
+
+
+def publish(**kwargs):
+    """Certify an attached source through the eligibility service."""
+    event = EventFactory(**kwargs)
+    asset = VideoAssetFactory(event=event, video_file="talk.mp4")
+    change_asset(asset.pk, playable_on_mobile=True)
+    event.refresh_from_db()
+    return event
