@@ -1,0 +1,252 @@
+"""Session-scoped transfer reservations and live offline entitlements."""
+
+import hashlib
+import logging
+from datetime import datetime, timedelta
+from uuid import UUID
+
+from django.db import transaction
+from django.utils import timezone
+
+from events.grants import safe_name
+from events.models import DownloadLicense, MediaRendition, TransferClaim, VideoAsset
+from events.visibility import playable_asset_for, resolve_event_by_slug, scoped_events
+from users.config import app_config, version_tuple
+from users.errors import MobileError
+from users.identity import advisory_lock
+from users.models import DeviceSession, UserDevice, default_policy
+from users.tokens import family_error, reviewer_deadline
+
+logger = logging.getLogger("asp_api")
+
+
+def enabled(family: DeviceSession, version: str | None) -> bool:
+    """Use the installation's authenticated platform for download availability."""
+    config = app_config(family.device.platform)
+    minimum = config["flag_min_versions"].get("downloads")
+    return config["flags"]["downloads"] and (
+        not minimum or version_tuple(version or family.device.app_version or "0.0.0") >= version_tuple(minimum)
+    )
+
+
+def deadline(family: DeviceSession, now: datetime) -> datetime:
+    """The shorter of the configured term and the remaining attestation window wins."""
+    policy = {**default_policy(), **app_config(family.device.platform)["download_policy"]}
+    until = min(
+        now + timedelta(days=policy["license_ttl_days"]),
+        family.last_attested_at + timedelta(days=policy["offline_grace_days"]),
+    )
+    if family.expires_hard_at:
+        until = min(until, family.expires_hard_at, reviewer_deadline(family.user))
+    return until
+
+
+def available(row: MediaRendition) -> bool:
+    """Never advertise an incomplete, missing or differently sized file."""
+    field = row.source_file
+    if not field or row.size_bytes <= 0 or len(row.sha256) != 64:
+        return False
+    try:
+        safe_name(field.storage, field.name)
+        return field.size == row.size_bytes
+    except (MobileError, OSError):
+        return False
+
+
+def caption_field(asset: VideoAsset):
+    """Only the normalized WebVTT track can be licensed."""
+    field = asset.captions_file
+    if field and field.name.lower().endswith(".vtt"):
+        safe_name(field.storage, field.name)
+        if field.storage.exists(field.name):
+            return field
+    return None
+
+
+def variants(asset: VideoAsset):
+    """Filter against the same certified version on options and issue."""
+    return asset.renditions.filter(kind="mp4", media_version=asset.media_version, status="READY").order_by(
+        "height", "pk"
+    )
+
+
+def options(request, slug: str) -> dict:
+    """Distinguish an unplayable source from a source still waiting for encodes."""
+    event = resolve_event_by_slug(slug, request.user, client="mobile", processing=True)
+    asset = event.playable_video()
+    result = {
+        "downloadable": False,
+        "streamable": bool(asset),
+        "reason": None,
+        "renditions": [],
+        "offline_valid_until_preview": deadline(request.family, timezone.now()),
+    }
+    if not enabled(request.family, request.headers.get("X-App-Version")):
+        result["reason"] = "disabled"
+    elif not asset:
+        pending = VideoAsset.objects.filter(event=event, status="PROCESSING").exists()
+        result["reason"] = "processing" if pending else "not_supported"
+    else:
+        caption = caption_field(asset)
+        size = caption.size if caption else 0
+        result["renditions"] = [
+            {
+                "id": row.pk,
+                "label": row.label,
+                "height": row.height,
+                "size_bytes": row.size_bytes,
+                "caption_bytes": size,
+            }
+            for row in variants(asset)
+            if available(row)
+        ]
+        result["downloadable"] = bool(result["renditions"])
+        if not result["downloadable"]:
+            result["reason"] = "variants_pending"
+    return result
+
+
+def lock_family(session: DeviceSession) -> DeviceSession:
+    """Match login's reviewer, installation, family order before claims or licences."""
+    if session.kind == "reviewer":
+        advisory_lock("reviewer", session.user_id)
+    device = UserDevice.objects.select_for_update().get(pk=session.device_id)
+    family = DeviceSession.objects.select_for_update(of=("self",)).select_related("user").get(pk=session.pk)
+    family.device = device
+    error = family_error(family, timezone.now())
+    if error or family.user_id != session.user_id:
+        raise MobileError(error or "token_invalid")
+    return family
+
+
+def lock_claim(family: DeviceSession, transfer_id: UUID, state: str) -> TransferClaim:
+    """INSERT ON CONFLICT DO NOTHING, then wait for the winner's committed state."""
+    key = {"session": family, "transfer_id": transfer_id}
+    TransferClaim.objects.bulk_create([TransferClaim(**key, state=state)], ignore_conflicts=True)
+    return TransferClaim.objects.select_for_update().get(**key)
+
+
+def locked_licenses(family: DeviceSession):
+    """Scope the lookup before locking so a foreign licence is indistinguishable from a missing one."""
+    return (
+        DownloadLicense.objects.select_for_update().filter(session=family, user_id=family.user_id).order_by("pk")
+    )
+
+
+def denial(row: DownloadLicense, now: datetime) -> str | None:
+    """Compare live state independently of the scheduler and of the last validated visibility version."""
+    if row.deleted_at:
+        return "deleted"
+    if row.revoked_at:
+        return row.revoke_reason or "session_revoked"
+    if not row.session.user.is_active:
+        return "account_inactive"
+    if row.session.user_id != row.user_id or family_error(row.session, now):
+        return "session_revoked"
+    return media_denial(row)
+
+
+def media_denial(row: DownloadLicense) -> str | None:
+    """Distinguish an unavailable association from an immutable media replacement."""
+    asset = row.video_asset
+    if not asset:
+        return "deleted"
+    if asset.event_id != row.event_id or asset.association_id != row.association_id:
+        return "detached"
+    if asset.media_version != row.media_version:
+        return "media_changed"
+    if not scoped_events(row.session.user, client="mobile").filter(pk=row.event_id).exists():
+        return "unpublished"
+    selected = playable_asset_for(row.session.user, asset.event, client="mobile")
+    return rendition_denial(row, selected)
+
+
+def rendition_denial(row: DownloadLicense, selected: VideoAsset | None) -> str | None:
+    """Check the stored association against the currently downloadable MP4."""
+    if not selected or selected.pk != row.video_asset_id:
+        return "not_supported"
+    rendition = row.rendition
+    if not rendition or not variants(selected).filter(pk=rendition.pk).exists() or not available(rendition):
+        return "deleted"
+    return None
+
+
+def require_live(row: DownloadLicense | None, *, replay=False) -> None:
+    """Expired rights require validation. URL renewal never extends a licence."""
+    now = timezone.now()
+    reason = denial(row, now) if row else "unknown"
+    if reason or row.offline_valid_until <= now:
+        raise MobileError("media_changed" if reason == "media_changed" and not replay else "license_revoked", 410)
+
+
+def create_license(family: DeviceSession, data: dict, version: str | None) -> DownloadLicense:
+    """Lock the event before choosing the downloadable source, serializing against eligibility writes."""
+    event = scoped_events(family.user, client="mobile").select_for_update().filter(pk=data["event_id"]).first()
+    asset = playable_asset_for(family.user, event, client="mobile") if event else None
+    rendition = variants(asset).filter(pk=data["rendition_id"]).first() if asset else None
+    if not rendition or not available(rendition):
+        raise MobileError("not_found", 404)
+    if not enabled(family, version):
+        raise MobileError("disabled", 403)
+    now = timezone.now()
+    until = deadline(family, now)
+    if until <= now:
+        raise MobileError("reattest_required", 401)
+    return DownloadLicense.objects.create(
+        user=family.user,
+        session=family,
+        event_id=event.pk,
+        video_asset=asset,
+        rendition=rendition,
+        transfer_id=data["transfer_id"],
+        association_id=asset.association_id,
+        media_version=asset.media_version,
+        offline_valid_until=until,
+        validated_visibility_version=event.visibility_version,
+        snapshot_modified=max(event.modified, asset.modified),
+    )
+
+
+def reserve(session: DeviceSession, data: dict, version: str | None) -> tuple[DownloadLicense, bool]:
+    """Run inside the response transaction so even grant failures roll back a new reservation."""
+    family = lock_family(session)
+    claim = lock_claim(family, data["transfer_id"], "issuing")
+    if claim.state == "cancelled":
+        raise MobileError("transfer_cancelled", 410)
+    fingerprint = hashlib.sha256(f"{data['event_id']}:{data['rendition_id']}".encode()).hexdigest()
+    if claim.request_hash and fingerprint != claim.request_hash:
+        raise MobileError("idempotency_conflict", 409)
+    row = locked_licenses(family).filter(transfer_id=claim.transfer_id).first()
+    created = row is None and claim.state == "issuing"
+    if created:
+        row = create_license(family, data, version)
+    else:
+        require_live(row, replay=True)
+        if (row.event_id, row.rendition_id) != (data["event_id"], data["rendition_id"]):
+            raise MobileError("idempotency_conflict", 409)
+    claim.request_hash, claim.license, claim.state = fingerprint, row, "issued"
+    claim.save()
+    return row, created
+
+
+def retire(row: DownloadLicense | None) -> None:
+    """Acknowledge repeated or foreign removals without revealing the owner."""
+    if row and not row.deleted_at:
+        row.deleted_at = timezone.now()
+        row.revision += 1
+        DownloadLicense.objects.filter(pk=row.pk).update(deleted_at=row.deleted_at, revision=row.revision)
+        transaction.on_commit(lambda: logger.info("Download deleted license=%s user=%s", row.pk, row.user_id))
+
+
+@transaction.atomic
+def remove(session: DeviceSession, *, license_id=None, transfer_id=None) -> None:
+    """A native abort wins even when no licence has been issued yet."""
+    family = lock_family(session)
+    rows = locked_licenses(family)
+    if transfer_id:
+        claim = lock_claim(family, transfer_id, "cancelled")
+        claim.state = "cancelled"
+        claim.save(update_fields=["state", "updated_at"])
+        retire(rows.filter(transfer_id=transfer_id).first())
+    else:
+        retire(rows.filter(pk=license_id).first())

@@ -15,6 +15,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from dotenv import load_dotenv
+from celery.schedules import crontab
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -219,6 +220,12 @@ CELERY_TASK_ROUTES = {
     'events.tasks.generate_thumbnails': {'queue': 'media'},
 }
 CELERY_BEAT_SCHEDULE = {
+    'reconcile-licences': {'task': 'events.tasks.reconcile_licences', 'schedule': 600},
+    'reconcile-all-licences': {
+        'task': 'events.tasks.reconcile_licences', 'args': (True,), 'schedule': crontab(hour=2, minute=0),
+    },
+    'prune-transfer-claims': {'task': 'events.tasks.prune_transfer_claims', 'schedule': 86400},
+    'prune-download-attempts': {'task': 'events.tasks.prune_download_attempts', 'schedule': 86400},
     'recover-media-work': {'task': 'events.tasks.recover_media_work', 'schedule': 3600},
     'fail-stale-uploads': {
         'task': 'events.tasks.fail_stale_uploads',
@@ -329,7 +336,7 @@ PUBLIC_API_ORIGIN = os.getenv('PUBLIC_API_ORIGIN', 'https://review-sessions.arbi
                               else 'https://sessions.arbisoft.com').rstrip('/')
 MOBILE_JWT_ISSUER = PUBLIC_API_ORIGIN
 # Grant objects implement receiver CORS without cookies, including real preflight requests.
-CORS_URLS_REGEX = r"^/(?!api/v1/events/videoasset/[^/]+/(?:stream|captions|thumbnail)/).*"
+CORS_URLS_REGEX = r"^/(?!api/v1/(?:events/videoasset/[^/]+/(?:stream|captions|thumbnail)|me/downloads/[^/]+/file)/).*"
 GOOGLE_OAUTH_CLIENT_IDS = csv_setting('GOOGLE_OAUTH_CLIENT_IDS')
 ALLOWED_GOOGLE_HD = csv_setting('ALLOWED_GOOGLE_HD', 'arbisoft.com,edly.io')
 VPN_CIDRS = csv_setting('VPN_CIDRS')
@@ -340,6 +347,7 @@ MOBILE_REPLAY_KEY = os.getenv('MOBILE_REPLAY_KEY')
 REATTEST_INTERVAL = timedelta(days=7)
 REST_FRAMEWORK['DEFAULT_THROTTLE_RATES'].update(
     auth_login='10/min', auth_refresh='30/min', reviewer_login='5/min', offline_logout='10/min', playback='60/min',
+    licence='60/hour', downloads='120/min',
 )
 REST_FRAMEWORK['EXCEPTION_HANDLER'] = 'users.errors.api_error'
 TRUSTED_PROXY_IPS = csv_setting('TRUSTED_PROXY_IPS')
@@ -347,6 +355,7 @@ REST_FRAMEWORK['DEFAULT_AUTHENTICATION_CLASSES'] = ['users.tokens.WebJWTAuthenti
 MIDDLEWARE.insert(0, 'users.config.mobile_policy')
 # Source decode, transcode and output decode each have their own timeout.
 CELERY_BROKER_TRANSPORT_OPTIONS = {"visibility_timeout": 3 * VIDEO_TRANSCODE_TIMEOUT_SECONDS + 3600}
+MIDDLEWARE.insert(0, 'events.middleware.download_errors')
 CELERY_BEAT_SCHEDULE.update({
     'beat-heartbeat': {'task': 'users.tasks.beat_heartbeat', 'schedule': 60},
     'expire-stale-sessions': {'task': 'users.tasks.expire_stale_sessions', 'schedule': 86400},
@@ -360,6 +369,9 @@ for handler in LOGGING.get('handlers', {}).values():
     handler.setdefault('filters', []).insert(0, 'safe')
 
 SPECTACULAR_SETTINGS = {
+    'APPEND_COMPONENTS': {'securitySchemes': {
+        'downloadGrant': {'type': 'apiKey', 'in': 'query', 'name': 'dt'},
+    }},
     'ENUM_NAME_OVERRIDES': {
         'VideoStatus': 'events.models.VideoAsset.VideoStatus',
         'UploadStatus': 'events.models.UploadSession.UploadStatus',

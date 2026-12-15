@@ -37,8 +37,18 @@ def source(media_storage, monkeypatch):
 
 def prepare(asset, size="1280x720"):
     """Exercise certification and scheduling without running a broker."""
-    encode(Path(asset.video_file.path), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
-           "-movflags", "+faststart", size=size)
+    encode(
+        Path(asset.video_file.path),
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-movflags",
+        "+faststart",
+        size=size,
+    )
     return ingest_source(asset, asset.video_file.path)
 
 
@@ -89,9 +99,10 @@ def test_recover_failed_and_stale(source):
 def test_low_disk_and_lost_dispatch(source, django_capture_on_commit_callbacks):
     """Do not probe on low space. The sweep retries a missed send."""
     asset = change_asset(source.pk, playable_on_mobile=True)
-    with patch("events.renditions.shutil.disk_usage", return_value=SimpleNamespace(free=29, total=100)), patch(
-        "events.renditions.inspect_or_fail"
-    ) as probe:
+    with (
+        patch("events.renditions.shutil.disk_usage", return_value=SimpleNamespace(free=29, total=100)),
+        patch("events.renditions.inspect_or_fail") as probe,
+    ):
         generate_renditions(asset.pk, asset.media_version)
         probe.assert_not_called()
     with patch.object(generate_renditions, "delay") as send, django_capture_on_commit_callbacks(execute=True):

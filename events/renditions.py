@@ -30,14 +30,43 @@ def digest(path: Path) -> str:
 def encode_variant(source: Path, output: Path, info: dict, row: MediaRendition) -> None:
     """Use the same real video and optional audio streams selected by certification."""
     rate = row.bitrate_kbps
-    command = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(source), "-map", f"0:{info['video_index']}"]
+    command = [
+        "ffmpeg",
+        "-nostdin",
+        "-v",
+        "error",
+        "-xerror",
+        "-i",
+        str(source),
+        "-map",
+        f"0:{info['video_index']}",
+    ]
     if info["audio_index"] is not None:
         command.extend(["-map", f"0:{info['audio_index']}", "-c:a", "aac", "-b:a", "96k"])
-    command.extend([
-        "-vf", f"scale=-2:{row.height}", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
-        "-crf", "23", "-maxrate", f"{rate}k", "-bufsize", f"{2 * rate}k", "-movflags", "+faststart", str(output),
-    ])
-    subprocess.run(command, check=True, timeout=settings.VIDEO_TRANSCODE_TIMEOUT_SECONDS, stderr=subprocess.DEVNULL)
+    command.extend(
+        [
+            "-vf",
+            f"scale=-2:{row.height}",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "23",
+            "-maxrate",
+            f"{rate}k",
+            "-bufsize",
+            f"{2 * rate}k",
+            "-movflags",
+            "+faststart",
+            str(output),
+        ]
+    )
+    subprocess.run(
+        command, check=True, timeout=settings.VIDEO_TRANSCODE_TIMEOUT_SECONDS, stderr=subprocess.DEVNULL
+    )
     details = inspect_conversion(output, info["duration_seconds"])
     if not details["readable"] or details["height"] != row.height:
         raise TranscodeError("Invalid rendition")
@@ -46,8 +75,13 @@ def encode_variant(source: Path, output: Path, info: dict, row: MediaRendition) 
 def current(asset: VideoAsset):
     """Fence both the source and its association epoch."""
     return VideoAsset.objects.filter(
-        pk=asset.pk, status="READY", playable_on_mobile=True, media_version=asset.media_version,
-        video_file=asset.video_file.name, association_id=asset.association_id, duration=asset.duration,
+        pk=asset.pk,
+        status="READY",
+        playable_on_mobile=True,
+        media_version=asset.media_version,
+        video_file=asset.video_file.name,
+        association_id=asset.association_id,
+        duration=asset.duration,
     )
 
 
@@ -57,7 +91,10 @@ def claim_variant(asset: VideoAsset, label: str, height: int, rate: int) -> Medi
     if not current(asset).select_for_update().first():
         return None
     row, _ = MediaRendition.objects.select_for_update().get_or_create(
-        video_asset=asset, media_version=asset.media_version, kind="mp4", label=label,
+        video_asset=asset,
+        media_version=asset.media_version,
+        kind="mp4",
+        label=label,
         defaults={"height": height, "bitrate_kbps": rate},
     )
     if row.status in ("READY", "RETIRED"):
@@ -87,7 +124,11 @@ def build_variant(row: MediaRendition, info: dict) -> bool:
         return False
     with transaction.atomic():
         if current(row.video_asset).select_for_update().first() and owned.update(
-            file=name, size_bytes=size, sha256=checksum, status="READY", modified=timezone.now(),
+            file=name,
+            size_bytes=size,
+            sha256=checksum,
+            status="READY",
+            modified=timezone.now(),
         ):
             return True
         owned.update(status="FAILED", modified=timezone.now())
@@ -116,7 +157,9 @@ def generate(asset: VideoAsset) -> None:
         height = info["height"]
         targets = []
         if height <= 1080:
-            targets.append(("original", height, round(source.stat().st_size * 8 / info["duration_seconds"] / 1000)))
+            targets.append(
+                ("original", height, round(source.stat().st_size * 8 / info["duration_seconds"] / 1000))
+            )
         targets.extend((f"{h}p", h, rate) for h, rate in TARGETS.items() if h <= height)
         complete = True
         for target in targets:

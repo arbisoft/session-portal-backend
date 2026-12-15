@@ -16,9 +16,12 @@ from django.utils import timezone
 
 from events import renditions, thumbnails
 from events.media import TranscodeError, ingest_source
-from events.models import VideoAsset
+from events.models import DownloadAttempt, TransferClaim, VideoAsset
 from events.services.eligibility import change_asset, clean_retired, finish_media_work, start_conversion
+from events.services.validation import reconcile
 from events.v1.uploads import cleanup_sessions, conversion_claim, finalize_session, release_idle_connection
+from users.models import DeviceSession
+from users.sessions import revoke_user_sessions
 
 logger = logging.getLogger("asp_api")
 
@@ -225,7 +228,29 @@ def recover_media_work() -> None:
     pending = VideoAsset.objects.filter(rendition_requested_at__lte=cutoff, status="READY", playable_on_mobile=True)
     for pk, version in pending.values_list("pk", "media_version").iterator():
         generate_renditions.delay(pk, version)
-    posters = VideoAsset.objects.filter(thumbnail_requested_at__lte=cutoff).exclude(thumbnail="").exclude(thumbnail=None)
+    posters = VideoAsset.objects.filter(thumbnail_requested_at__lte=cutoff).exclude(thumbnail__in=[""])
+    posters = posters.exclude(thumbnail=None)
     for pk in posters.values_list("pk", flat=True).iterator():
         generate_thumbnails.delay(pk)
     clean_retired()
+
+
+@shared_task
+def reconcile_licences(full: bool = False) -> int:
+    """Revoke inactive accounts even after bulk changes that bypass Django's save hooks."""
+    inactive = DeviceSession.objects.filter(user__is_active=False, revoked_at=None)
+    for user_id in inactive.values_list("user_id", flat=True).distinct().iterator():
+        revoke_user_sessions(user_id)
+    return reconcile(full)
+
+
+@shared_task
+def prune_download_attempts() -> None:
+    """Retain admissions for one full day beyond the signed expiry."""
+    DownloadAttempt.objects.filter(expires_at__lt=timezone.now() - timedelta(days=1)).delete()
+
+
+@shared_task
+def prune_transfer_claims() -> None:
+    """Outlive the native deletion outbox and preserve idempotency while a licence is retained."""
+    TransferClaim.objects.filter(updated_at__lt=timezone.now() - timedelta(days=31)).delete()
