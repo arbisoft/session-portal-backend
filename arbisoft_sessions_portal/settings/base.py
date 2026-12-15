@@ -322,3 +322,4 @@ REATTEST_INTERVAL = timedelta(days=7)
 REST_FRAMEWORK['DEFAULT_THROTTLE_RATES'].update(
     auth_login='10/min', auth_refresh='30/min', reviewer_login='5/min', offline_logout='10/min', playback='60/min',
 )
+REST_FRAMEWORK['EXCEPTION_HANDLER'] = 'users.errors.api_error'

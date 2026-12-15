@@ -13,6 +13,7 @@ from django.contrib.auth.base_user import AbstractBaseUser
 from django.db.models import Q
 
 from arbisoft_sessions_portal.services.google.google_user_info import GoogleUserInfoService
+from users.identity import resolve_google
 from users.permissions import IsStaffPermission
 from users.v1.serializers import CurrentUserSerializer, EmailLoginSerializer, LoginUserSerializer, UserSearchSerializer
 
@@ -23,6 +24,7 @@ class LoginUserView(APIView):
     """ View for logging in the user """
 
     permission_classes = []
+    authentication_classes = []
 
     @extend_schema(
         request=LoginUserSerializer,
@@ -99,14 +101,9 @@ class LoginUserView(APIView):
         if user_info.get("hd") not in ["arbisoft.com", "edly.io"] and settings.ALLOW_ONLY_INTERNAL_USERS:
             raise ValidationError("Not arbisoft user.")
 
-        user = user_model.objects.filter(email=user_info['email']).first()
-        if not user:
-            user = user_model.objects.create_user(
-                username=f"{user_info['email']}_{user_info['id']}",
-                email=user_info['email'],
-                first_name=user_info['given_name'],
-                last_name=user_info['family_name']
-            )
+        if not user_info.get('id') or user_info.get('verified_email') is False:
+            raise ValidationError("Google Authentication failed")
+        user = resolve_google({**user_info, 'sub': user_info['id']})
 
         refresh = RefreshToken.for_user(user)
 
@@ -127,6 +124,7 @@ class LoginWithEmailView(APIView):
     """ View for logging in the user with email """
 
     permission_classes = []
+    authentication_classes = []
 
     @extend_schema(
         request=EmailLoginSerializer,
