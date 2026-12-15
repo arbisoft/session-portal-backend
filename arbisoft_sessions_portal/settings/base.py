@@ -343,6 +343,7 @@ MIDDLEWARE.insert(0, 'users.config.mobile_policy')
 # Source decode, transcode and output decode each have their own timeout.
 CELERY_BROKER_TRANSPORT_OPTIONS = {"visibility_timeout": 3 * VIDEO_TRANSCODE_TIMEOUT_SECONDS + 3600}
 CELERY_BEAT_SCHEDULE.update({
+    "prune-progress-receipts": {"task": "events.tasks.prune_progress_receipts", "schedule": 86400},
     'beat-heartbeat': {'task': 'users.tasks.beat_heartbeat', 'schedule': 60},
     'expire-stale-sessions': {'task': 'users.tasks.expire_stale_sessions', 'schedule': 86400},
     'flushexpiredtokens': {'task': 'users.tasks.prune_credentials', 'schedule': 86400},

@@ -33,6 +33,36 @@ erDiagram
     DeviceSession ||--o{ DownloadLicense : authorizes
     auth_User ||--o{ DownloadLicense : holds
 
+    auth_User ||--o{ WatchProgress : resumes
+    Event ||--o{ WatchProgress : tracks
+    auth_User ||--o{ WatchProgressSession : sequences
+    auth_User ||--o{ ProgressMutationReceipt : retries
+    WatchProgress {
+        bigint asset_id
+        int media_version
+        int position_s
+        int duration_s
+        int revision
+        uuid play_session_id
+        string origin_platform
+        datetime server_received_at
+        datetime reset_at
+        datetime completed_at
+    }
+    WatchProgressSession {
+        bigint asset_id
+        int media_version
+        uuid play_session_id
+        bigint highest_sequence
+        datetime updated_at
+    }
+    ProgressMutationReceipt {
+        uuid mutation_id
+        string request_hash
+        json response_json
+        datetime created_at
+    }
+
     auth_User {
         int id PK
         string username

@@ -15,7 +15,7 @@ from django.db import DatabaseError, transaction
 from django.utils import timezone
 
 from events.media import TranscodeError, ingest_source
-from events.models import VideoAsset
+from events.models import ProgressMutationReceipt, VideoAsset, WatchProgress, WatchProgressSession
 from events.services.eligibility import change_asset, start_conversion
 from events.v1.uploads import cleanup_sessions, conversion_claim, finalize_session, release_idle_connection
 
@@ -190,3 +190,13 @@ def fail_stale_uploads() -> int:
         except OSError:
             logger.exception("Could not check upload claim asset=%s", asset.pk)
     return failed
+
+
+@shared_task
+def prune_progress_receipts():
+    """Keep operation replies beyond the 30-day client outbox and history for one year."""
+    now = timezone.now()
+    ProgressMutationReceipt.objects.filter(created_at__lt=now - timedelta(days=31)).delete()
+    cutoff = now - timedelta(days=365)
+    WatchProgressSession.objects.filter(updated_at__lt=cutoff).delete()
+    WatchProgress.objects.filter(server_received_at__lt=cutoff).delete()

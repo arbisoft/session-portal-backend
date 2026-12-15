@@ -9,6 +9,7 @@ from django.conf import settings
 from django.http import HttpResponse
 
 from events.grants import caption_url, issue, safe_name, verify
+from events.services.progress import resume
 from events.v1.streaming import IgnoreClientContentNegotiation, stream_file_field, video_playback_type
 from events.visibility import authorize_grant, resolve_asset
 from users.errors import MobileError
@@ -27,6 +28,10 @@ class PlaybackSerializer(serializers.Serializer):
     stream = serializers.DictField()
     captions = serializers.ListField()
     hls = serializers.DictField(allow_null=True)
+    resume_position_s = serializers.IntegerField(required=False)
+    revision = serializers.IntegerField(required=False)
+    origin_platform = serializers.CharField(required=False)
+    server_received_at = serializers.DateTimeField(required=False)
 
 
 class PlaybackView(APIView):
@@ -51,6 +56,7 @@ class PlaybackView(APIView):
                 "duration_s": asset.duration,
                 "view_count": asset.view_count,
                 "hls": None,
+                **resume(request, asset),
                 "stream": {
                     "type": "mp4",
                     "content_type": video_playback_type(asset.video_file.name),

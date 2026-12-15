@@ -87,6 +87,9 @@ map $request_uri $route_id {
     ~^/api/v1/users/logout/([?]|$) logout;
     ~^/api/v1/users/logout/revoke/([?]|$) revoke;
     ~^/api/v1/users/me/([?]|$) profile;
+    ~^/api/v1/me/progress/([?]|$) progress;
+    ~^/api/v1/me/progress/batch/([?]|$) progress_batch;
+    ~^/api/v1/me/progress/[0-9]+/([?]|$) progress_update;
     ~^/api/v1/events/all/([?]|$) events;
     ~^/api/v1/events/tags/([?]|$) tags;
     ~^/api/v1/events/playlists/([?]|$) playlists;
@@ -100,8 +103,9 @@ map $request_uri $route_id {
 }
 map "$request_method:$route_id" $review_ok {
     default 0;
-    ~^GET:(config|profile|events|tags|playlists|recommendations|detail|playback)$ 1;
-    ~^POST:(review_login|refresh|logout|revoke|view)$ 1;
+    ~^GET:(config|profile|events|tags|playlists|recommendations|detail|playback|progress)$ 1;
+    ~^POST:(review_login|refresh|logout|revoke|view|progress_batch)$ 1;
+    ~^PUT:progress_update$ 1;
     ~^(GET|HEAD|OPTIONS):(stream|caption|thumbnail)$ 1;
 }
 map $request_uri $unsafe_path {
