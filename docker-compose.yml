@@ -82,7 +82,7 @@ services:
   media:
     <<: *worker
     container_name: asp-media
-    command: nice -n 10 ionice -c3 celery -A arbisoft_sessions_portal worker -Q media --concurrency=1 -l info
+    command: nice -n 10 ionice -c3 celery -A arbisoft_sessions_portal worker -Q media --concurrency=1 --prefetch-multiplier=1 -O fair -l info
 
   push:
     <<: *worker

@@ -219,7 +219,7 @@ $ python manage.py runserver
 
 ### Offline media
 
-The media worker must share the backend media volume and database. Run a single beat scheduler. Install ffmpeg and ffprobe. The production Linux worker uses `nice -n 10 ionice -c3 celery -A arbisoft_sessions_portal worker -Q media --concurrency=1 -l info`. Keep the default queue on a separate worker.
+The media worker must share the backend media volume and database. Run a single beat scheduler. Install ffmpeg and ffprobe. The production Linux worker uses `nice -n 10 ionice -c3 celery -A arbisoft_sessions_portal worker -Q media --concurrency=1 --prefetch-multiplier=1 -O fair -l info`. Keep the default queue on a separate worker.
 
 Apply migrations before backfilling. Run these commands off hours on the intended environment. Both accept `--dry-run` to count eligible inputs without sending work. Re-running is safe. The default batch size is five with a minute between batches, newest source first.
 

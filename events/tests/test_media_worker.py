@@ -274,3 +274,18 @@ def test_conversion_ignores_trailing_subtitle(media_storage):
     asset.refresh_from_db()
     assert asset.status == "READY" and asset.duration == 5
     assert audit(asset, dry_run=True)[0]
+
+
+@pytest.mark.parametrize(
+    "name, priority",
+    [("normalise_upload", 0), ("generate_thumbnails", 0), ("generate_renditions", 9), ("generate_hls", 9)],
+)
+def test_media_priority(name, priority):
+    """Check resolved Celery routes, including producers that explicitly select the media queue."""
+    app = normalise_upload.app
+    task = app.tasks[f"events.tasks.{name}"]
+    options = {"queue": "media"} if name in ("normalise_upload", "generate_hls") else {}
+    route = app.amqp.router.route(options, task.name)
+    assert route["queue"].name == "media"
+    assert route["priority"] == priority
+    assert task.acks_late

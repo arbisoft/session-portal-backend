@@ -216,9 +216,11 @@ CACHES = {
 CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "redis://redis:6379/0")
 CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", CELERY_BROKER_URL)
 CELERY_TASK_ROUTES = {
-    'events.tasks.generate_renditions': {'queue': 'media'},
-    'events.tasks.generate_thumbnails': {'queue': 'media'},
-    'events.tasks.generate_hls': {'queue': 'media'},
+    # Redis polls the lowest numbered priority bucket first.
+    'events.tasks.normalise_upload': {'queue': 'media', 'priority': 0},
+    'events.tasks.generate_renditions': {'queue': 'media', 'priority': 9},
+    'events.tasks.generate_thumbnails': {'queue': 'media', 'priority': 0},
+    'events.tasks.generate_hls': {'queue': 'media', 'priority': 9},
     'users.tasks.publish_notifications': {'queue': 'push'},
     'users.tasks.repair_candidates': {'queue': 'push'},
     'users.tasks.deliver_notifications': {'queue': 'push'},

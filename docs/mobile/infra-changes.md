@@ -62,7 +62,7 @@ services:
       replicas: 1
   media:
     <<: *backend
-    entrypoint: [nice, -n, "10", ionice, -c3, celery, -A, arbisoft_sessions_portal, worker, -Q, media, --concurrency=1, -l, info]
+    entrypoint: [nice, -n, "10", ionice, -c3, celery, -A, arbisoft_sessions_portal, worker, -Q, media, --concurrency=1, --prefetch-multiplier=1, -O, fair, -l, info]
   push:
     <<: *backend
     entrypoint: [celery, -A, arbisoft_sessions_portal, worker, -Q, push, -l, info]
@@ -71,6 +71,8 @@ services:
 Set the same `VIDEO_TRANSCODE_TIMEOUT_SECONDS` on every worker sharing the Redis broker. The broker visibility timeout covers the source decode and two encode/decode pairs plus one hour of grace, 26 hours by default. A lost worker connection can delay redelivery for that long.
 
 Keep the default celery queue worker for the heartbeat, cleanup and ordinary jobs. Pre-create writable volume directories and verify the rendered environment inside each container. The VPN probe GET /api/v1/health/ checks Postgres, cache and broker. Alert on a 503 or beat=false for three minutes. Check one scheduler process and the expiry of the beat:heartbeat cache key. Do not provision APNs or FCM secrets on review.
+
+Restart the media worker with the flags above and roll out the new task routes to all producers. Redis serves uploads and posters at priority 0 before rendition and HLS jobs at 9. One running encode can finish first. Monitor both Redis lists (`media` and `media\x06\x169` with the default Kombu separator). Alert if interactive work remains queued after the running job finishes, or if the oldest waiting upload exceeds the transcode timeout. Check worker health and prefetch before adding capacity.
 
 ## nginx
 
