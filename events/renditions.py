@@ -11,7 +11,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from events.media import certified, inspect_conversion, inspect_or_fail, readable
+from events.media import PROBE_ERRORS, certified, inspect_conversion, inspect_or_fail, readable
 from events.models import MediaRendition, VideoAsset
 from events.v1.transcoding import TranscodeError
 from events.v1.uploads import release_idle_connection
@@ -158,7 +158,9 @@ def generate(asset: VideoAsset) -> bool:
     probe = None
     if ready:
         probe = inspect_or_fail(source)
-        if probe.get("height") and all(label in ready for label, *_ in targets(source, probe)):
+        if probe.get("error") or not probe.get("height"):
+            probe = None
+        elif all(label in ready for label, *_ in targets(source, probe)):
             return True
     root = Path(MediaRendition.file.field.storage.location)
     root.mkdir(parents=True, exist_ok=True)
@@ -170,10 +172,11 @@ def generate(asset: VideoAsset) -> bool:
     if probe is None:
         info = inspect_or_fail(source, decode=True)
     else:
-        info = {
-            **probe,
-            "readable": bool(probe.get("compatible")) and probe.get("duration") == asset.duration and readable(source),
-        }
+        try:
+            matches = probe["compatible"] and probe["duration"] == asset.duration
+            info = {**probe, "readable": matches and readable(source)}
+        except PROBE_ERRORS:
+            info = {"compatible": False}
     if not certified(info, asset.duration) or not info.get("height"):
         rows.filter(status="PROCESSING").update(status="FAILED", modified=timezone.now())
         logger.error("Uncertified rendition source asset=%s", asset.pk)

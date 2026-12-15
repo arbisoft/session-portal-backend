@@ -1,6 +1,7 @@
 """Exercise the media queue on real files and recover interrupted work."""
 
 # pylint: disable=redefined-outer-name
+import subprocess
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +17,7 @@ from django.utils import timezone
 from events.factories import VideoAssetFactory
 from events.media import ingest_source
 from events.models import MediaRendition, VideoAsset
-from events.renditions import digest
+from events.renditions import claim_variant, digest
 from events.services.eligibility import change_asset
 from events.tasks import generate_renditions, generate_thumbnails, recover_media_work
 from events.tests.test_transcoding import codecs, encode_mobile_mp4, needs_ffmpeg
@@ -95,6 +96,56 @@ def test_recover_failed_and_stale(source):
     assert asset.renditions.filter(status="READY").count() == 2
     asset.refresh_from_db()
     assert asset.rendition_requested_at is None
+
+
+@pytest.fixture
+def partial_ladder(source):
+    """Simulate an interrupted encode after publishing the original."""
+    asset = change_asset(source.pk, playable_on_mobile=True)
+    asset.renditions.create(
+        media_version=asset.media_version, kind="mp4", label="original", height=540, bitrate_kbps=1200, status="READY"
+    )
+    claim_variant(asset, "540p", 540, 1200)
+    return asset
+
+
+@pytest.mark.parametrize("error", [subprocess.TimeoutExpired("ffmpeg", 30), OSError()])
+def test_retry_decode_failure(partial_ladder, error):
+    """A failed decode retires interrupted work and schedules the normal one-hour retry."""
+    asset = partial_ladder
+    probe = {"compatible": True, "duration": asset.duration, "duration_seconds": asset.duration, "height": 540}
+    now = timezone.now()
+    with (
+        patch("events.renditions.inspect_or_fail", return_value=probe),
+        patch("events.renditions.readable", side_effect=error),
+        patch("events.services.eligibility.timezone.now", return_value=now),
+    ):
+        generate_renditions(asset.pk, asset.media_version)
+    asset.refresh_from_db()
+    assert dict(asset.renditions.values_list("label", "status")) == {"original": "READY", "540p": "FAILED"}
+    assert asset.rendition_status == "PENDING" and asset.rendition_attempts == 1
+    assert asset.rendition_requested_at == now + timedelta(hours=1)
+    assert asset.rendition_dispatched_at is None
+
+
+@pytest.mark.parametrize("failure", [{"compatible": False, "error": "OSError"}, {"compatible": True, "height": None}])
+def test_retry_after_failed_probe(partial_ladder, failure):
+    """A transient metadata failure still gets a full inspection before certification."""
+    asset = partial_ladder
+    details = {
+        "compatible": True,
+        "readable": True,
+        "duration": asset.duration,
+        "duration_seconds": asset.duration,
+        "height": 540,
+    }
+    with (
+        patch("events.renditions.inspect_or_fail", side_effect=[failure, details]) as inspect,
+        patch("events.renditions.build_variant", return_value=True) as build,
+    ):
+        generate_renditions(asset.pk, asset.media_version)
+    inspect.assert_called_with(Path(asset.video_file.path), decode=True)
+    build.assert_called_once_with(ANY, details)
 
 
 def test_low_disk_and_lost_dispatch(source, django_capture_on_commit_callbacks):
