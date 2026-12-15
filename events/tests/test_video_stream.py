@@ -27,7 +27,7 @@ STREAM_PATH = '/api/v1/events/videoasset/{}/stream/'
 def attach_file(asset, content=CONTENT, name='talk.mp4'):
     """ Store ``content`` for ``asset`` without VideoAsset.save(), which would run ffmpeg """
     asset.video_file.save(name, ContentFile(content), save=False)
-    VideoAsset.objects.filter(pk=asset.pk).update(video_file=asset.video_file.name)
+    VideoAsset._base_manager.filter(pk=asset.pk).update(video_file=asset.video_file.name)
     return asset
 
 
@@ -150,7 +150,7 @@ class TestVideoAssetStream:
         assert 'Content-Range' not in response
 
     def test_path_through_a_file_is_404(self, user_client, stream_asset):
-        VideoAsset.objects.filter(pk=stream_asset.pk).update(video_file=f'{stream_asset.video_file.name}/inner.mp4')
+        VideoAsset._base_manager.filter(pk=stream_asset.pk).update(video_file=f'{stream_asset.video_file.name}/inner.mp4')
         assert user_client.get(self.url()).status_code == status.HTTP_404_NOT_FOUND
 
     def test_event_without_video_file_is_404(self, user_client):
@@ -345,9 +345,9 @@ class TestPlayableAssetSelection:
         """ Assets in pk order: NULL file, empty-string file, playable A, playable B """
         event = EventFactory(slug='multi')
         null_file = VideoAssetFactory(event=event)
-        VideoAsset.objects.filter(pk=null_file.pk).update(video_file=None)
+        VideoAsset._base_manager.filter(pk=null_file.pk).update(video_file=None)
         blank_file = VideoAssetFactory(event=event)
-        VideoAsset.objects.filter(pk=blank_file.pk).update(video_file='')
+        VideoAsset._base_manager.filter(pk=blank_file.pk).update(video_file='')
         attach_file(VideoAssetFactory(event=event), content=b'A' * 10, name='a.mp4')
         attach_file(VideoAssetFactory(event=event), content=b'B' * 20, name='b.mp4')
         assert VideoAsset.objects.filter(pk=null_file.pk, video_file__isnull=True).exists()
@@ -373,11 +373,11 @@ class TestPlayableAssetSelection:
     def test_no_playable_asset_is_404_and_blank(self, user_client, media_storage, stored):
         event = EventFactory(slug='multi')
         asset = VideoAssetFactory(event=event, video_file=None)
-        VideoAsset.objects.filter(pk=asset.pk).update(video_file=stored)
+        VideoAsset._base_manager.filter(pk=asset.pk).update(video_file=stored)
         assert user_client.get(self.url()).status_code == status.HTTP_404_NOT_FOUND
         assert user_client.head(self.url()).status_code == status.HTTP_404_NOT_FOUND
         results = user_client.get(reverse('events-list')).data['results']
-        assert [result['video_file'] for result in results] == ['']
+        assert results == []
 
     def test_event_without_assets_serializes_blank(self):
         event = EventFactory(slug='bare')
@@ -387,7 +387,7 @@ class TestPlayableAssetSelection:
     def test_serializer_blank_when_file_empty(self, stored):
         event = EventFactory(slug='bare')
         asset = VideoAssetFactory(event=event, video_file=None)
-        VideoAsset.objects.filter(pk=asset.pk).update(video_file=stored)
+        VideoAsset._base_manager.filter(pk=asset.pk).update(video_file=stored)
         assert EventSerializer(event).data['video_file'] == ''
 
     def test_serializer_stream_path_when_playable(self, media_storage):
@@ -419,10 +419,7 @@ class TestPlayableAssetSelection:
 
 @pytest.mark.django_db
 class TestDuplicateSlugStream:
-    """
-    Slugs are not unique. The stream resolves the asset with ``event_videos``, like the video detail and the view
-    count: a video with a file beats one without, then the lowest event pk wins.
-    """
+    """Only the claimed event may ever stream under a given slug."""
 
     url = staticmethod(lambda: reverse('video-asset-stream', args=['dup']))
 
@@ -439,13 +436,10 @@ class TestDuplicateSlugStream:
         assert response['Content-Length'] == '10'
         assert body(response) == b'A' * 10
 
-    def test_event_with_a_file_beats_a_lower_pk_without(self, user_client, media_storage):
-        """ The lowest-pk event has nothing to play, so the stream serves the next event's file instead of a 404 """
-        VideoAssetFactory(event=EventFactory(slug='dup'), video_file=None)
-        attach_file(VideoAssetFactory(event=EventFactory(slug='dup')), content=b'B' * 20, name='b.mp4')
-        response = user_client.get(self.url())
-        assert response.status_code == status.HTTP_200_OK
-        assert body(response) == b'B' * 20
+    def test_fileless_slug_never_falls_through(self,user_client,media_storage):
+        VideoAssetFactory(event=EventFactory(slug='dup'))
+        attach_file(VideoAssetFactory(event=EventFactory(slug='dup')))
+        assert user_client.get(self.url()).status_code==404
 
     def test_slug_without_any_file_is_404(self, user_client):
         VideoAssetFactory(event=EventFactory(slug='dup'), video_file=None)
@@ -457,7 +451,7 @@ class TestDuplicateSlugStream:
         """ The three endpoints resolve the same asset, so the player never meets a 404 after a 200 """
         VideoAssetFactory(event=EventFactory(slug='dup'), video_file=None, title='Nothing to play')
         playable = attach_file(
-            VideoAssetFactory(event=EventFactory(slug='dup'), title='Playable'), content=b'B' * 20, name='b.mp4'
+            VideoAssetFactory(event=Event.objects.get(slug='dup'), title='Playable'), content=b'B' * 20, name='b.mp4'
         )
         detail = user_client.get(reverse('video-asset-detail', args=['dup']))
         counted = user_client.post(reverse('video-asset-increment-view', args=['dup']))
@@ -473,36 +467,21 @@ class TestDuplicateSlugStream:
 class TestEventWithoutSlug:
     """ An event whose slug is NULL or blank cannot be addressed by the stream route, so it advertises no stream """
 
-    @staticmethod
-    def slugless_event(stored):
-        event = EventFactory(slug='temporary')
-        attach_file(VideoAssetFactory(event=event))
-        Event.objects.filter(pk=event.pk).update(slug=stored)
-        return Event.objects.get(pk=event.pk)
+    def test_database_rejects_blank(self,stored):
+        from django.db import IntegrityError, transaction
+        event=EventFactory()
+        with pytest.raises(IntegrityError),transaction.atomic():
+            Event._base_manager.filter(pk=event.pk).update(slug=stored)
 
-    def test_list_has_blank_video_file(self, user_client, media_storage, stored):
-        event = self.slugless_event(stored)
-        response = user_client.get(reverse('events-list'))
-        assert response.status_code == status.HTTP_200_OK
-        assert [(result['id'], result['slug'], result['video_file']) for result in response.data['results']] == [
-            (event.pk, stored, '')
-        ]
+    def test_queryset_rejects_blank(self,stored):
+        with pytest.raises(ValueError):
+            Event.objects.update(slug=stored)
 
-    def test_recommendations_have_blank_video_file(self, user_client, media_storage, stored):
-        tag = TagFactory()
-        EventFactory(slug='current').tags.add(tag)
-        event = self.slugless_event(stored)
-        event.tags.add(tag)
-        response = user_client.get(reverse('recommendation', args=['current']))
-        assert response.status_code == status.HTTP_200_OK
-        assert [(result['id'], result['video_file']) for result in response.data['results']] == [(event.pk, '')]
-
-    def test_serializers_have_blank_video_file(self, media_storage, stored):
-        event = self.slugless_event(stored)
-        asset_data = VideoAssetSerializer(event.videos.get()).data
-        assert EventSerializer(event).data['video_file'] == ''
-        assert asset_data['video_file'] == ''
-        assert asset_data['event']['video_file'] == ''
+    def test_instance_rejects_blank(self,stored):
+        event=EventFactory()
+        event.slug=stored
+        with pytest.raises(ValueError):
+            event.save()
 
 
 class TestFileRangeIterator:
@@ -544,7 +523,7 @@ def make_card_events(count, start=0, shared=None):
     """ Create ``count`` events carrying a video, two tags, a playlist and two presenters """
     for number in range(start, start + count):
         event = EventFactory(slug=f'card-{number}')
-        VideoAssetFactory(event=event, video_file=None)
+        VideoAssetFactory(event=event, video_file='talk.mp4')
         event.tags.add(*TagFactory.create_batch(2))
         event.playlists.add(PlaylistFactory())
         EventPresenterFactory.create_batch(2, event=event)
@@ -583,6 +562,7 @@ class TestCardQueryCount:
     def test_recommendations_query_count_is_constant(self, user_client):
         tag = TagFactory()
         current = EventFactory(slug='current')
+        VideoAssetFactory(event=current,video_file='talk.mp4')
         current.tags.add(tag)
         url = reverse('recommendation', args=['current'])
         make_card_events(2, shared=tag)

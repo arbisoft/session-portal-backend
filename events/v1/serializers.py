@@ -4,6 +4,7 @@ import logging
 import os
 from functools import partial
 
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from django.conf import settings
@@ -11,6 +12,7 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.urls import reverse
 
+from events.grants import caption_url, thumbnail_paths
 from events.models import (
     Event,
     EventPresenter,
@@ -64,8 +66,57 @@ class EventPresenterSerializer(serializers.ModelSerializer):
         fields = ('user_id', 'first_name', 'last_name', 'email')
 
 
+class TaxonomySerializer(serializers.Serializer):
+    id=serializers.IntegerField()
+    name=serializers.CharField()
+
+
 class EventSerializer(serializers.ModelSerializer):
     """ Serializer for the Event model """
+
+    thumbnails=serializers.SerializerMethodField()
+
+    def paths(self,event):
+        video=event.playable_video()
+        if video:
+            video.event=event
+        return thumbnail_paths(self.context.get('request'),video)
+
+    def get_thumbnails(self,event)->dict[str,str]:
+        if not (settings.PROTECTED_MEDIA or settings.REVIEW_ENVIRONMENT):
+            return {}
+        return {width:settings.PUBLIC_API_ORIGIN+url for width,url in self.paths(event).items()}
+
+    tags_detail=serializers.SerializerMethodField()
+    playlists_detail=serializers.SerializerMethodField()
+    video_id=serializers.IntegerField(source='playable_video.pk',default=None)
+    media_version=serializers.IntegerField(source='playable_video.media_version',default=None)
+    file_size=serializers.IntegerField(source='playable_video.file_size',default=None)
+    view_count=serializers.IntegerField(source='playable_video.view_count',default=None)
+    video_status=serializers.CharField(source='playable_video.status',default='PROCESSING')
+    modified=serializers.SerializerMethodField()
+    has_captions=serializers.SerializerMethodField()
+    thumbnail_url=serializers.SerializerMethodField()
+
+    @extend_schema_field(serializers.DateTimeField())
+    def get_modified(self,event):
+        return serializers.DateTimeField().to_representation(max([event.modified]+[v.modified for v in event.videos.all()]))
+
+    def get_has_captions(self,event)->bool:
+        video=event.playable_video()
+        return bool(video and video.captions_file)
+
+    def get_thumbnail_url(self,event)->str:
+        relative=self.get_thumbnail(event)
+        return settings.PUBLIC_API_ORIGIN+relative if relative else ''
+
+    @extend_schema_field(TaxonomySerializer(many=True))
+    def get_tags_detail(self,event):
+        return TaxonomySerializer(event.tags.all(),many=True).data
+
+    @extend_schema_field(TaxonomySerializer(many=True))
+    def get_playlists_detail(self,event):
+        return TaxonomySerializer(event.playlists.all(),many=True).data
 
     publisher = PublisherSerializer(source='creator')
     tags = serializers.SerializerMethodField()
@@ -81,19 +132,17 @@ class EventSerializer(serializers.ModelSerializer):
             'id', 'title', 'slug', 'description', 'publisher', 'event_time',
             'event_type', 'status', 'is_featured', 'tags',
             'thumbnail', 'video_duration', 'presenters', 'playlists',
-            'video_file'
+            'video_file','tags_detail','playlists_detail','video_id','media_version','file_size','view_count',
+            'video_status','modified','has_captions','thumbnail_url','thumbnails'
         )
 
     @staticmethod
-    def get_tags(event):
+    def get_tags(event) -> list[str]:
         """ Get the tags of an event """
         return [tag.name for tag in event.tags.all()]
 
-    @staticmethod
-    def get_thumbnail(event) -> str:
-        """ Thumbnail of the video the stream plays, if available """
-        video = event.playable_video()
-        return video.thumbnail.url if video and video.thumbnail else ''
+    def get_thumbnail(self,event)->str:
+        return self.paths(event).get('w640','')
 
     @staticmethod
     def get_video_file(event) -> str:
@@ -107,12 +156,13 @@ class EventSerializer(serializers.ModelSerializer):
         return video.duration if video and video.duration else None
 
     @staticmethod
+    @extend_schema_field(EventPresenterSerializer(many=True))
     def get_presenters(event):
         """ Get presenters of an event """
         return EventPresenterSerializer(event.eventpresenter_set.all(), many=True).data
 
     @staticmethod
-    def get_playlists(event):
+    def get_playlists(event) -> list[str]:
         """ Get the playlists of an event """
         return [playlist.name for playlist in event.playlists.all()]
 
@@ -121,6 +171,18 @@ class VideoAssetSerializer(serializers.ModelSerializer):
     """ Serializer for the VideoAsset model """
 
     event = EventSerializer()
+    thumbnail=serializers.SerializerMethodField()
+    captions_file=serializers.SerializerMethodField()
+
+    def get_thumbnail(self,video)->str|None:
+        path=thumbnail_paths(self.context.get('request'),video).get('w640')
+        return settings.PUBLIC_API_ORIGIN+path if path else None
+
+    def get_captions_file(self,video)->str|None:
+        if settings.PROTECTED_MEDIA or settings.REVIEW_ENVIRONMENT:
+            return caption_url(self.context.get('request'),video)
+        return settings.PUBLIC_API_ORIGIN+video.captions_file.url if video.captions_file else None
+
     video_file = serializers.SerializerMethodField()
     video_type = serializers.SerializerMethodField()
 

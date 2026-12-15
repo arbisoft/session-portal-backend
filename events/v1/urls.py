@@ -1,5 +1,6 @@
-from django.urls import path
+from django.urls import path, re_path
 
+from events.v1.playback import CaptionView, PlaybackView, ThumbnailView
 from events.v1.views import (
     EventCreateView,
     EventRecommendationsView,
@@ -15,6 +16,9 @@ from events.v1.views import (
 )
 
 urlpatterns = [
+    path('videoasset/<slug:event_slug>/playback/',PlaybackView.as_view(),name='playback'),
+    re_path(r'^videoasset/(?P<event_slug>[-a-zA-Z0-9_]+)/captions/(?P<lang>[a-z]{2})\.vtt$',CaptionView.as_view(),name='caption'),
+    re_path(r'^videoasset/(?P<event_slug>[-a-zA-Z0-9_]+)/thumbnail/(?P<width>320|640|1280)\.(?P<ext>webp|jpg)$',ThumbnailView.as_view(),name='thumbnail'),
     path('all/', EventsListView.as_view(), name='events-list'),
     path('videoasset/<slug:event_slug>/', VideoAssetDetailView.as_view(), name='video-asset-detail'),
     path(

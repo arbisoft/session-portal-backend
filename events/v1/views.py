@@ -15,12 +15,12 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from django.db.models import Exists, F, Max, OuterRef, Prefetch
-from django.http import Http404
+from django.db import transaction
 
-from events.models import Event, Playlist, Tag, VideoAsset
+from events.models import Playlist, Tag, VideoAsset, ViewReceipt
 from events.v1.filters import EventFilter, PlaylistFilter, TagFilter
 from events.v1.pagination import CustomPageNumberPagination
+from events.v1.playback import MediaView
 from events.v1.serializers import (
     EventCreateSerializer,
     EventSerializer,
@@ -32,7 +32,6 @@ from events.v1.serializers import (
     VideoAssetCreateSerializer,
     VideoAssetSerializer,
 )
-from events.v1.streaming import IgnoreClientContentNegotiation, stream_file_field
 from events.v1.uploads import (
     CHUNK_CONTENT_TYPE,
     ChunkRequest,
@@ -44,8 +43,12 @@ from events.v1.uploads import (
     retry_finalization,
     unfinished_sessions,
 )
-from events.v1.utils import event_videos, get_similar_events
+from events.v1.utils import get_similar_events
+from events.visibility import cards, client_for, resolve_asset, resolve_event_by_slug, taxonomy, visible_events_for
+from users.errors import MobileError
+from users.identity import advisory_lock
 from users.permissions import IsStaffPermission
+from users.tokens import MobileJWTAuthentication
 
 
 def media_type(request) -> str:
@@ -62,28 +65,39 @@ def session_response(session, http_status=status.HTTP_200_OK) -> Response:
     return response
 
 
-class EventsListView(ListAPIView):
+class SharedRead:
+    authentication_classes=[MobileJWTAuthentication]
+    http_method_names=['get']
+
+
+class EventsListView(SharedRead,ListAPIView):
     """ View for listing the events """
 
-    queryset = Event.objects.filter(Exists(VideoAsset.objects.filter(event=OuterRef('pk')))).with_card_data()
+    def get_queryset(self):
+        client=client_for(self.request)
+        return cards(visible_events_for(self.request.user,client=client),client).order_by('-event_time','-pk')
+
     serializer_class = EventSerializer
     pagination_class = CustomPageNumberPagination
     filterset_class = EventFilter
 
 
-class VideoAssetDetailView(RetrieveAPIView):
+class VideoAssetDetailView(SharedRead,RetrieveAPIView):
     """ View for listing the VideoAsset """
 
     serializer_class = VideoAssetSerializer
 
     def get_object(self):
-        """ The asset behind the event's stream (see ``event_videos``), so the payload describes one asset """
-        video_asset = event_videos(self.kwargs["event_slug"]).prefetch_related(
-            Prefetch('event', queryset=Event.objects.with_card_data())
-        ).first()
-        if video_asset is None:
-            raise Http404
-        return video_asset
+        event=resolve_event_by_slug(self.kwargs['event_slug'],self.request.user,
+                                    client=client_for(self.request),processing=True)
+        asset=event.playable_video()
+        if asset:
+            asset.event=event
+            return asset
+        pending=VideoAsset.objects.filter(event=event).exclude(status='FAILED').order_by('pk').first()
+        if not pending:
+            raise MobileError('not_found',404)
+        return VideoAsset(event=event,title=pending.title,status='PROCESSING')
 
 
 @extend_schema(
@@ -95,26 +109,17 @@ class VideoAssetDetailView(RetrieveAPIView):
     },
     description='Streams the event video to an authenticated caller. Supports HTTP Range requests for seeking.',
 )
-class VideoAssetStreamView(APIView):
-    """ Stream the video file of an event; the only way video bytes leave the server """
+class VideoAssetStreamView(MediaView):
+    """Deliver web bearer or signed stream requests."""
 
-    content_negotiation_class = IgnoreClientContentNegotiation
 
-    def get(self, request, event_slug, *args, **kwargs):
-        """
-        Stream the event's playable video; authentication is enforced by the default ``IsAuthenticated`` permission.
-
-        The asset comes from ``event_videos``, the same resolver the video detail and the view count use, so the
-        three endpoints agree even when event slugs are not unique. An asset without a file is a 404.
-        """
-        video_asset = event_videos(event_slug).first()
-        if video_asset is None or not video_asset.video_file:
-            raise Http404
-        return stream_file_field(request, video_asset.video_file)
+class ViewOperationSerializer(serializers.Serializer):
+    event_id=serializers.IntegerField(min_value=1)
+    operation_id=serializers.UUIDField()
 
 
 @extend_schema(
-    request=None,
+    request=ViewOperationSerializer,
     responses={
         200: inline_serializer('VideoAssetViewCount', {'view_count': serializers.IntegerField()}),
         404: OpenApiTypes.NONE,
@@ -123,25 +128,41 @@ class VideoAssetStreamView(APIView):
 class VideoAssetIncrementViewCountView(APIView):
     """ Increment view count for a VideoAsset by 1 """
 
-    def post(self, request, event_slug, *args, **kwargs):
-        """
-        Atomically increment the view count of the event's streamed asset and return the value read back.
+    authentication_classes=[MobileJWTAuthentication]
+    http_method_names=['post']
 
-        One filtered queryset update resolves the asset and increments it (VideoAsset.save() runs ffmpeg, so it is
-        not used); a second query reads the new value.
-        """
-        target = VideoAsset.objects.filter(pk__in=event_videos(event_slug).values('pk')[:1])
-        if not target.update(view_count=F('view_count') + 1):
-            raise Http404
-        return Response({'view_count': target.values_list('view_count', flat=True).get()})
+    @transaction.atomic
+    def post(self, request, event_slug):
+        asset=resolve_asset(request,event_slug)
+        operation=None
+        if request.data or client_for(request)=='mobile':
+            serializer=ViewOperationSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            operation=serializer.validated_data['operation_id']
+            if asset.event_id!=serializer.validated_data['event_id']:
+                raise MobileError('idempotency_conflict',409)
+            advisory_lock('view',operation)
+            receipt=ViewReceipt.objects.filter(user=request.user,operation_id=operation).first()
+            if receipt:
+                if receipt.event_id!=asset.event_id:
+                    raise MobileError('idempotency_conflict',409)
+                return Response({'view_count':receipt.view_count})
+        locked=VideoAsset.objects.select_for_update().get(pk=asset.pk)
+        locked.view_count+=1
+        VideoAsset.objects.filter(pk=asset.pk).update(view_count=locked.view_count)
+        if operation:
+            ViewReceipt.objects.create(user=request.user,operation_id=operation,event_id=asset.event_id,
+                                       view_count=locked.view_count)
+        return Response({'view_count':locked.view_count})
 
 
-class TagListView(ListCreateAPIView):
+class TagListView(SharedRead,ListCreateAPIView):
     """ View for listing and creating tags """
 
-    queryset = Tag.objects.annotate(
-        latest_event=Max('events__event_time')
-    ).order_by(F('latest_event').desc(nulls_last=True))
+    def get_queryset(self):
+        return taxonomy(Tag,self.request)
+
+    http_method_names=['get','post']
     serializer_class = TagListSerializer
     pagination_class = None
     filterset_class = TagFilter
@@ -149,35 +170,36 @@ class TagListView(ListCreateAPIView):
     def get_permissions(self):
         """ Listing tags is open to any authenticated user, creating one is staff only """
         if self.request.method == 'POST':
+            if client_for(self.request)=='mobile':
+                raise MobileError('not_found',404)
             return [IsAuthenticated(), IsStaffPermission()]
         return super().get_permissions()
 
 
-class PlaylistListView(ListAPIView):
+class PlaylistListView(SharedRead,ListAPIView):
     """ View for listing all playlists """
 
-    queryset = Playlist.objects.annotate(
-        latest_event=Max('events__event_time')
-    ).order_by(F('latest_event').desc(nulls_last=True))
+    def get_queryset(self):
+        return taxonomy(Playlist,self.request)
+
     serializer_class = PlaylistListSerializer
     pagination_class = None
     filterset_class = PlaylistFilter
 
 
-@extend_schema(responses=EventSerializer(many=True))
-class EventRecommendationsView(APIView):
-    """ View for listing similar events """
-    pagination_class = CustomPageNumberPagination
+class EventRecommendationsView(SharedRead,ListAPIView):
+    pagination_class=CustomPageNumberPagination
+    serializer_class=EventSerializer
 
-    def get(self, request, event_slug, *args, **kwargs):
-        """ Get similar events based on the same playlist, presenter or tags """
-        similar_events = get_similar_events(event_slug)
+    def get_queryset(self):
+        client=client_for(self.request)
+        event=resolve_event_by_slug(self.kwargs['event_slug'],self.request.user,client=client)
+        candidates=cards(visible_events_for(self.request.user,client=client),client)
+        return get_similar_events(event,candidates)
 
-        paginator = self.pagination_class()
-        paginated_events = paginator.paginate_queryset(similar_events, request, view=self)
-
-        serializer = EventSerializer(paginated_events, many=True)
-        return paginator.get_paginated_response(serializer.data)
+    @extend_schema(responses=EventSerializer(many=True))
+    def get(self,request,*args,**kwargs):
+        return super().get(request,*args,**kwargs)
 
 
 class VideoAssetCreateView(CreateAPIView):

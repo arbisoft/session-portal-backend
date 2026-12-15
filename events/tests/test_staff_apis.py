@@ -29,7 +29,8 @@ def fake_ffmpeg(duration):
 
     module = MagicMock()
     module.Error = ffmpeg.Error
-    module.probe.return_value = {'format': {'duration': str(duration)}}
+    module.probe.return_value = {'format': {'duration': str(duration),'format_name':'mp4'},
+                                 'streams':[{'index':0,'codec_type':'video','codec_name':'h264','pix_fmt':'yuv420p'}]}
     module.input.return_value.output.side_effect = output
     return module
 
@@ -71,7 +72,7 @@ class TestTagCreateAPI:
 
     def test_non_staff_can_still_list_tags(self, user_client):
         """ Listing stays available to any authenticated user """
-        TagFactory(name='python')
+        VideoAssetFactory(video_file='talk.mp4').event.tags.add(TagFactory(name='python'))
 
         response = user_client.get(reverse('tag-list'))
 
@@ -85,7 +86,7 @@ class TestIncrementViewCountAPI:
 
     def test_increment_skips_media_processing(self, user_client):
         """ Counting a view must not trigger the ffmpeg work done in VideoAsset.save() """
-        video_asset = VideoAssetFactory()
+        video_asset = VideoAssetFactory(video_file='talk.mp4')
         url = reverse('video-asset-increment-view', args=[video_asset.event.slug])
 
         with patch.object(VideoAsset, 'save') as save:
@@ -145,18 +146,18 @@ class TestIncrementViewCountAPI:
         newer_asset = VideoAssetFactory(event=EventFactory(slug='talk'))
         make_playable(newer_asset)
 
-        response = user_client.post(reverse('video-asset-increment-view', args=['talk']))
+        response = user_client.post(reverse('video-asset-increment-view', args=[newer_asset.event.slug]))
 
         assert response.status_code == status.HTTP_200_OK
         assert VideoAsset.objects.get(pk=older_asset.pk).view_count == 0
         assert VideoAsset.objects.get(pk=newer_asset.pk).view_count == 1
 
-    def test_increment_runs_two_queries(self, user_client, django_assert_num_queries):
+    def test_increment_query_budget(self, user_client, django_assert_num_queries):
         """ One update resolves and increments the asset, one read returns the new value """
-        video_asset = VideoAssetFactory(event=EventFactory(slug='talk'))
+        video_asset = VideoAssetFactory(event=EventFactory(slug='talk'),video_file='talk.mp4')
         VideoAssetFactory(event=EventFactory(slug='talk'))
 
-        with django_assert_num_queries(2):
+        with django_assert_num_queries(7):
             response = user_client.post(reverse('video-asset-increment-view', args=['talk']))
 
         assert response.status_code == status.HTTP_200_OK
@@ -176,7 +177,7 @@ class TestVideoAssetCreateAPI:
     @pytest.mark.usefixtures('media_storage')
     def test_response_does_not_expose_the_media_url(self, staff_client):
         """ The stored file's /media/ URL is never returned, playback goes through the authenticated stream """
-        with patch('events.models.ffmpeg', fake_ffmpeg(duration=10)):
+        with patch('events.media.ffmpeg', fake_ffmpeg(duration=10)):
             response = staff_client.post(reverse('video-asset-create'), self.upload(), format='multipart')
 
         assert response.status_code == status.HTTP_201_CREATED
@@ -221,7 +222,7 @@ class TestVideoAssetCreateAPI:
     @pytest.mark.usefixtures('media_storage')
     def test_upload_is_marked_ready_after_processing(self, staff_client):
         """ The upload is processed synchronously, so it must not be left in PROCESSING """
-        with patch('events.models.ffmpeg', fake_ffmpeg(duration=125.4)):
+        with patch('events.media.ffmpeg', fake_ffmpeg(duration=125.4)):
             response = staff_client.post(reverse('video-asset-create'), self.upload(), format='multipart')
 
         assert response.status_code == status.HTTP_201_CREATED
@@ -236,7 +237,7 @@ class TestVideoAssetCreateAPI:
         broken = fake_ffmpeg(duration=0)
         broken.probe.side_effect = ffmpeg.Error('ffprobe', b'', b'invalid data')
 
-        with patch('events.models.ffmpeg', broken):
+        with patch('events.media.ffmpeg', broken):
             response = staff_client.post(reverse('video-asset-create'), self.upload(), format='multipart')
 
         assert response.status_code == status.HTTP_201_CREATED
@@ -256,7 +257,7 @@ class TestVideoAssetCreateWithStatus:
 
     def test_positive_duration_is_ready(self):
         """ A probed duration marks the asset READY, in memory and in the database """
-        with patch('events.models.ffmpeg', fake_ffmpeg(duration=125.4)):
+        with patch('events.media.ffmpeg', fake_ffmpeg(duration=125.4)):
             asset = VideoAsset.create_with_status('Talk', self.video())
 
         assert asset.status == VideoAsset.VideoStatus.READY
@@ -267,7 +268,7 @@ class TestVideoAssetCreateWithStatus:
 
     def test_zero_duration_is_failed(self):
         """ A file that probes to zero seconds is marked FAILED, in memory and in the database """
-        with patch('events.models.ffmpeg', fake_ffmpeg(duration=0)):
+        with patch('events.media.ffmpeg', fake_ffmpeg(duration=0)):
             asset = VideoAsset.create_with_status('Talk', self.video())
 
         assert asset.status == VideoAsset.VideoStatus.FAILED
@@ -279,7 +280,7 @@ class TestVideoAssetCreateWithStatus:
         broken = fake_ffmpeg(duration=0)
         broken.probe.side_effect = ffmpeg.Error('ffprobe', b'', b'invalid data')
 
-        with patch('events.models.ffmpeg', broken):
+        with patch('events.media.ffmpeg', broken):
             asset = VideoAsset.create_with_status('Talk', self.video())
 
         assert asset.duration == 0
@@ -289,7 +290,7 @@ class TestVideoAssetCreateWithStatus:
         """ The status is written without a second save(), so ffmpeg probes the file only once """
         ffmpeg_mock = fake_ffmpeg(duration=60)
 
-        with patch('events.models.ffmpeg', ffmpeg_mock):
+        with patch('events.media.ffmpeg', ffmpeg_mock):
             VideoAsset.create_with_status('Talk', self.video())
 
         assert ffmpeg_mock.probe.call_count == 1
@@ -314,7 +315,7 @@ class TestEventCreateAPI:
     @staticmethod
     def processed_video_asset():
         """ Build an unassigned video asset whose file has already been probed and thumbnailed """
-        with patch('events.models.ffmpeg', fake_ffmpeg(duration=90)):
+        with patch('events.media.ffmpeg', fake_ffmpeg(duration=90)):
             return VideoAssetFactory(event=None, video_file=SimpleUploadedFile('session.mp4', b'fake video content'))
 
     @staticmethod
@@ -487,7 +488,7 @@ class TestEventCreateAPI:
         video_asset = self.processed_video_asset()
         generated_thumbnail = video_asset.thumbnail.name
 
-        with patch('events.models.ffmpeg') as ffmpeg_module:
+        with patch('events.media.ffmpeg') as ffmpeg_module:
             response = staff_client.post(reverse('event-create'), self.payload(video_asset.id), format='json')
 
         assert response.status_code == status.HTTP_201_CREATED
@@ -503,7 +504,7 @@ class TestEventCreateAPI:
         """ A thumbnail sent with the event is stored without reprocessing the video """
         video_asset = self.processed_video_asset()
 
-        with patch('events.models.ffmpeg') as ffmpeg_module:
+        with patch('events.media.ffmpeg') as ffmpeg_module:
             response = staff_client.post(
                 reverse('event-create'),
                 self.payload(video_asset.id, thumbnail=self.thumbnail_image()),
@@ -566,7 +567,7 @@ class TestEventCreateAPI:
         video_asset = VideoAssetFactory(event=None)
         presenter = UserFactory()
 
-        with patch('django.db.models.query.QuerySet.update', side_effect=RuntimeError('boom')):
+        with patch('events.v1.serializers.change_asset', side_effect=RuntimeError('boom')):
             with pytest.raises(RuntimeError):
                 staff_client.post(
                     reverse('event-create'),
@@ -627,3 +628,9 @@ class TestOpenAPISchema:
         assert properties['video_duration']['nullable'] is True
         assert properties['video_file']['type'] == 'string'
         assert properties['thumbnail']['type'] == 'string'
+
+
+@pytest.fixture(autouse=True)
+def mock_mp4_layout(monkeypatch):
+    """These tests use synthetic bytes and mocked probes."""
+    monkeypatch.setattr('events.media.fast_start',lambda path: True)

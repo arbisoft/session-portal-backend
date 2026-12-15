@@ -173,3 +173,22 @@ class MobileAppConfig(models.Model):
             version(minimum)
         if self.flags["hls"]:
             raise ValidationError({"flags": "HLS is unavailable before 1.1."})
+
+
+class Notification(models.Model):
+    """Inbox rows counted by the current-user endpoint."""
+    id=models.UUIDField(primary_key=True,default=uuid.uuid4)
+    user=models.ForeignKey(User,on_delete=models.CASCADE,related_name='notifications')
+    event=models.ForeignKey('events.Event',null=True,on_delete=models.SET_NULL)
+    type=models.CharField(max_length=20)
+    title=models.CharField(max_length=200)
+    body=models.CharField(max_length=300,blank=True)
+    data=models.JSONField(default=dict)
+    created_at=models.DateTimeField(auto_now_add=True)
+    read_at=models.DateTimeField(null=True)
+    display_at=models.DateTimeField()
+    user_seq=models.PositiveBigIntegerField()
+
+    class Meta:
+        indexes=[models.Index(fields=['user'],condition=Q(read_at__isnull=True),name='notif_unread')]
+        constraints=[models.UniqueConstraint(fields=['user','user_seq'],name='uniq_user_seq')]

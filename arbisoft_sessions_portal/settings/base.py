@@ -331,3 +331,4 @@ CELERY_BEAT_SCHEDULE.update({
     'expire-stale-sessions': {'task': 'users.tasks.expire_stale_sessions', 'schedule': 86400},
     'flushexpiredtokens': {'task': 'users.tasks.prune_credentials', 'schedule': 86400},
 })
+PROTECTED_MEDIA = REVIEW_ENVIRONMENT or os.getenv('PROTECTED_MEDIA') == '1'

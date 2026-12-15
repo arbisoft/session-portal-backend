@@ -1,0 +1,90 @@
+import base64
+import hashlib
+import hmac
+import json
+import re
+from datetime import timedelta
+from pathlib import Path
+from urllib.parse import quote
+
+from django.conf import settings
+from django.utils import timezone
+
+from events.visibility import client_for
+from users.errors import MobileError
+from users.tokens import as_time, reviewer_deadline
+
+
+def encode(value):
+    return base64.urlsafe_b64encode(value).decode().rstrip('=')
+
+
+def sign(key,message):
+    return encode(hmac.new(key.encode(),message.encode(),hashlib.sha256).digest())
+
+
+def issue(request,asset,purpose,selector):
+    now=timezone.now()
+    family=getattr(request,'family',None)
+    end=now+timedelta(seconds=86400 if purpose=='thumb' else min(21600,asset.duration+7200))
+    if family and family.expires_hard_at:
+        end=min(end,family.expires_hard_at,reviewer_deadline(request.user))
+    if not family and request.auth:
+        end=min(end,as_time(request.auth['exp']))
+    event=asset.event
+    grant=dict(uid=request.user.pk,client=client_for(request),session=str(family.pk) if family and purpose!='thumb' else None,
+               event=event.pk,asset=asset.pk,association=str(asset.association_id),visibility=event.visibility_version,
+               media=asset.media_version,purpose=purpose,selector=selector,exp=int(end.timestamp()))
+    keys=settings.MEDIA_GRANT_KEYS
+    if not 1<=len(keys)<=2:
+        raise MobileError('maintenance',503,retry_after=60)
+    kid=next(iter(keys))
+    message=kid+'.'+encode(json.dumps(grant,separators=(',',':')).encode())
+    token=message+'.'+sign(keys[kid],message)
+    path=f'/api/v1/events/videoasset/{event.slug}/{selector}?st={token}'
+    return path,as_time(grant['exp'])
+
+
+def verify(token,purpose,selector):
+    try:
+        kid,payload,signature=token.split('.')
+        key=settings.MEDIA_GRANT_KEYS[kid]
+        if not hmac.compare_digest(sign(key,kid+'.'+payload),signature):
+            raise ValueError
+        grant=json.loads(base64.urlsafe_b64decode(payload+'==='))
+        if grant['purpose']!=purpose or grant['selector']!=selector or grant['client'] not in ('web','mobile'):
+            raise ValueError
+        if timezone.now().timestamp()>=grant['exp']:
+            raise MobileError('stream_token_expired')
+        return grant
+    except (ValueError,KeyError,TypeError) as exc:
+        raise MobileError('token_invalid') from exc
+
+
+def safe_name(storage,name):
+    if not name or not re.fullmatch(r'[\w .-]+(?:/[\w .-]+)*',name) or any(
+        part in ('.','..') for part in name.split('/')):
+        raise MobileError('not_found',404)
+    root=Path(storage.location).resolve()
+    target=root/name
+    if target.resolve()!=target or not target.is_relative_to(root):
+        raise MobileError('not_found',404)
+    return quote(name)
+
+
+def caption_url(request,asset):
+    if not asset.captions_file or not asset.captions_file.name.lower().endswith('.vtt'):
+        return None
+    if settings.PROTECTED_MEDIA or settings.REVIEW_ENVIRONMENT:
+        path,_=issue(request,asset,'caption','captions/en.vtt')
+    else:
+        path=asset.captions_file.url
+    return settings.PUBLIC_API_ORIGIN+path
+
+
+def thumbnail_paths(request,asset):
+    if not asset or not asset.thumbnail:
+        return {}
+    if settings.PROTECTED_MEDIA or settings.REVIEW_ENVIRONMENT:
+        return {f'w{width}':issue(request,asset,'thumb',f'thumbnail/{width}.webp')[0] for width in (320,640,1280)}
+    return {'w640':asset.thumbnail.url}

@@ -4,11 +4,17 @@ from django.contrib.postgres.search import TrigramSimilarity
 from django.db.models import Exists, OuterRef, Q, Value
 from django.db.models.functions import Concat
 
-from events.models import Event, EventPresenter, Playlist, Tag
+from events.models import Event, EventPresenter, Playlist, Tag, VideoAsset
 
 
 class EventFilter(django_filters.rest_framework.FilterSet):
     """ Filter for the Event model """
+
+    modified_after = django_filters.IsoDateTimeFilter(method='filter_modified_after')
+
+    def filter_modified_after(self, queryset, _, value):
+        changed = VideoAsset.objects.filter(event=OuterRef('pk'),modified__gt=value)
+        return queryset.filter(Q(modified__gt=value) | Exists(changed))
 
     search = django_filters.CharFilter(method='filter_search')
     tag = django_filters.CharFilter(method='filter_tag')
