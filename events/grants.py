@@ -127,14 +127,5 @@ def thumbnail_paths(request, asset):
     if settings.PROTECTED_MEDIA or settings.REVIEW_ENVIRONMENT:
         if not asset.thumbnail.storage.exists(variant_name(asset, 640, "webp")):
             return {}
-        extension = (
-            "jpg"
-            if request
-            and "image/jpeg" in request.headers.get("Accept", "")
-            and ("image/webp" not in request.headers["Accept"])
-            else "webp"
-        )
-        return {
-            f"w{width}": issue(request, asset, "thumb", f"thumbnail/{width}.{extension}")[0] for width in WIDTHS
-        }
+        return {f"w{width}": issue(request, asset, "thumb", f"thumbnail/{width}.webp")[0] for width in WIDTHS}
     return {"w640": asset.thumbnail.url}

@@ -8,6 +8,7 @@ from rest_framework.views import APIView
 
 from django.conf import settings
 from django.http import HttpResponse
+from django.utils.cache import patch_vary_headers
 
 from events.grants import caption_url, issue, safe_name, verify
 from events.thumbnails import variant_name
@@ -217,9 +218,17 @@ class CaptionView(MediaView):
         return asset.captions_file
 
 
-@extend_schema(responses=OpenApiTypes.BINARY)
+@extend_schema(
+    auth=[{"mediaGrant": []}],
+    description=(
+        "Request the signed poster URL unchanged. The image GET or HEAD negotiates WebP (default) or JPEG "
+        "using Accept, independently of the catalog request. Send Accept: image/jpeg for JPEG."
+    ),
+    parameters=[OpenApiParameter("Accept", str, OpenApiParameter.HEADER, description="image/webp or image/jpeg")],
+    responses={(200, "image/webp"): OpenApiTypes.BINARY, (200, "image/jpeg"): OpenApiTypes.BINARY, 406: None},
+)
 class ThumbnailView(MediaView):
-    """Serve only the exact generated poster named in the grant."""
+    """Negotiate the representation only after authenticating the signed poster size."""
 
     purpose = "thumb"
     directory = "thumbnails"
@@ -232,7 +241,16 @@ class ThumbnailView(MediaView):
         if not asset.thumbnail:
             raise MobileError("not_found", 404)
         field = asset.thumbnail
-        name = variant_name(asset, int(kwargs["width"]), kwargs["ext"])
+        formats = {"image/webp": "webp", "image/jpeg": "jpg"}
+        preferred = self.request.get_preferred_type(formats)
+        if not preferred:
+            raise MobileError("not_acceptable", 406)
+        name = variant_name(asset, int(kwargs["width"]), formats[preferred])
         if not field.storage.exists(name):
             raise MobileError("not_found", 404)
         return field.field.attr_class(asset, field.field, name)
+
+    def finalize_response(self, *args, **kwargs):
+        response = super().finalize_response(*args, **kwargs)
+        patch_vary_headers(response, ["Accept"])
+        return response

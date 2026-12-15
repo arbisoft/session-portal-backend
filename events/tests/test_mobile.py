@@ -407,10 +407,15 @@ def test_thumbnail_uses_generated_variants(catalog, settings, review):
     event = client.get(BASE + "all/").data["results"][0]
     assert set(event["thumbnails"]) == {"w320", "w640", "w1280"}
     receiver = APIClient()
-    fallback = client.get(OBJECT, HTTP_ACCEPT="application/json,image/jpeg").data["event"]
+    detail = client.get(OBJECT, HTTP_ACCEPT="application/json,image/jpeg")
+    assert "Accept" in detail["Vary"] and ".webp?" in detail.data["event"]["thumbnail"]
+    assert receiver.get(event["thumbnail"], HTTP_ACCEPT="image/png").status_code == 406
     for key, url in event["thumbnails"].items():
         width = int(key[1:])
-        jpeg = receiver.get(fallback["thumbnails"][key])
+        jpeg = receiver.get(url, HTTP_ACCEPT="image/webp;q=0.1,image/jpeg")
+        assert "Accept" in jpeg["Vary"]
+        fallback = receiver.head(url, HTTP_ACCEPT="image/jpeg", HTTP_X_ACCEL_CAPABLE="1")
+        assert fallback["X-Accel-Redirect"].endswith(f"/{width}.jpg")
         assert jpeg["Content-Type"] == "image/jpeg"
         assert Image.open(BytesIO(body(jpeg))).size == (width, width * 9 // 16)
         response = receiver.get(url)
