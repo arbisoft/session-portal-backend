@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 
-from django.db import connections
+from django.db import connections, transaction
 from django.utils import timezone
 
 from events.factories import PlaylistFactory, TagFactory
@@ -178,3 +178,23 @@ def test_unfollow_archived_target(mobile):
     result = client.put(url, removal, format="json")
     assert result.data["revision"] == 2 and not result.data["following"]
     assert client.put(url, dict(body, mutation_id=uid(), base_revision=2), format="json").status_code == 404
+
+
+def test_inbox_insert_commit_order(mobile):
+    """Start the outer transaction first, then let another connection allocate and commit first."""
+    user, event = mobile().family.user, publish()
+
+    def insert_first():
+        try:
+            return notify(user, event)
+        finally:
+            connections.close_all()
+
+    with transaction.atomic():
+        assert not Notification.objects.filter(user=user).exists()
+        with ThreadPoolExecutor(1) as pool:
+            first = pool.submit(insert_first).result(timeout=10)
+        second = notify(user, event)
+    assert [first.user_seq, second.user_seq] == [1, 2]
+    assert first.display_at <= second.display_at
+    assert UserInboxState.objects.get(user=user).last_seq == 2

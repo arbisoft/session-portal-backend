@@ -488,3 +488,29 @@ def test_personal_push_ignores_categories(mobile, isolated):
     phone.put(phone.intent(notifications_enabled=False))
     isolated.drain()
     assert len(isolated.messages) == 1 and PushDelivery.objects.filter(state="skipped").count() == 1
+
+
+@pytest.mark.parametrize(
+    "start,end,release",
+    [
+        (datetime(2026, 3, 8, 6, 10, tzinfo=UTC), time(2, 30), datetime(2026, 3, 8, 7, tzinfo=UTC)),
+        (datetime(2026, 11, 1, 5, 45, tzinfo=UTC), time(1, 30), datetime(2026, 11, 1, 6, 30, tzinfo=UTC)),
+    ],
+)
+def test_held_delivery_dst(registered, isolated, monkeypatch, start, end, release):
+    """Recheck a due row across a skipped end and the second occurrence of an ambiguous end."""
+    registered.put(registered.intent(timezone="America/New_York"))
+    DeviceSession.objects.update(refresh_expires_at=release + timedelta(days=1))
+    NotificationPreference.objects.create(user=registered.family.user, quiet_start=time(22), quiet_end=end)
+    PushDelivery.objects.update(deliver_after=start, next_attempt_at=start)
+    now = start
+    monkeypatch.setattr(delivery, "timezone", SimpleNamespace(now=lambda: now))
+    isolated.drain()
+    held = PushDelivery.objects.get()
+    assert held.deliver_after == release and held.state == "pending" and held.attempts == 0
+    now = release - timedelta(seconds=1)
+    isolated.drain()
+    assert not isolated.messages
+    now = release
+    isolated.drain()
+    assert len(isolated.messages) == 1 and PushDelivery.objects.get().state == "accepted"
