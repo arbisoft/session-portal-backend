@@ -29,24 +29,13 @@ from events.services.eligibility import change_asset
 from events.slugs import rename_event
 from events.tasks import generate_thumbnails, normalise_asset
 from events.tests.test_transcoding import encode
-from events.tests.test_video_stream import attach_file, body
+from events.tests.test_video_stream import body
 from users.models import REVIEWERS, DeviceSession, MobileAppConfig, Notification, UserProfile
-from users.tests.test_mobile import LOGIN, attempt, post, proof, race
+from users.tests.test_mobile import race
 
 pytestmark = pytest.mark.django_db
 BASE = "/api/v1/events/"
 OBJECT = BASE + "videoasset/talk/"
-
-
-@pytest.fixture
-def catalog(media_storage, monkeypatch):  # pylint: disable=unused-argument
-    """Sign in a mobile user and publish one certified event."""
-    monkeypatch.setattr("users.v1.mobile.verify_google_proof", proof)
-    pair = post(LOGIN, attempt()).data
-    client = APIClient()
-    client.credentials(HTTP_AUTHORIZATION="Bearer " + pair["access"], HTTP_X_DEVICE_ID=pair["device"]["device_id"])
-    asset = attach_file(VideoAssetFactory(event=EventFactory(title="Talk")))
-    return client, change_asset(asset.pk, playable_on_mobile=True)
 
 
 def test_visibility(catalog):

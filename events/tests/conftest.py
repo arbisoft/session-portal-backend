@@ -8,8 +8,11 @@ from django.core.files.storage import FileSystemStorage
 from django.db import connection
 from django.urls import reverse
 
-from events.factories import UserFactory
+from events.factories import EventFactory, UserFactory, VideoAssetFactory
 from events.models import UploadSession, VideoAsset
+from events.services.eligibility import change_asset
+from events.tests.test_video_stream import attach_file
+from users.tests.test_mobile import LOGIN, attempt, post, proof
 
 
 @pytest.fixture(autouse=True)
@@ -99,3 +102,15 @@ def mock_mp4_layout(monkeypatch):
     """These tests use synthetic bytes and mocked probes."""
     monkeypatch.setattr('events.media.fast_start', lambda path: True)
     monkeypatch.setattr('events.media.readable', lambda path: True)
+
+
+@pytest.fixture
+def catalog(request, monkeypatch):
+    """Sign in a mobile user and publish one certified event."""
+    request.getfixturevalue("media_storage")
+    monkeypatch.setattr("users.v1.mobile.verify_google_proof", proof)
+    pair = post(LOGIN, attempt()).data
+    client = APIClient()
+    client.credentials(HTTP_AUTHORIZATION="Bearer " + pair["access"], HTTP_X_DEVICE_ID=pair["device"]["device_id"])
+    asset = attach_file(VideoAssetFactory(event=EventFactory(title="Talk")))
+    return client, change_asset(asset.pk, playable_on_mobile=True)
