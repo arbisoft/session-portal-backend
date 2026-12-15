@@ -58,8 +58,11 @@ jobs:
     - name: Validate API schema and migrations
       env:
         DJANGO_SETTINGS_MODULE: arbisoft_sessions_portal.settings.test
+        TEST_USE_MIGRATIONS: "1"
       run: |
-        python manage.py spectacular --validate --file schema.yaml
+        python manage.py makemigrations --check --dry-run
+        python manage.py migrate --noinput
+        python manage.py spectacular --validate --fail-on-warn --file schema.yaml
     - uses: actions/upload-artifact@v4
       with:
         name: schema
