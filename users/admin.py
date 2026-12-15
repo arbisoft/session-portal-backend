@@ -9,19 +9,15 @@ User = get_user_model()
 
 
 class CustomUserAdmin(UserAdmin):
-    """Custom Admin for User Model"""
-
+    """ Custom Admin for User Model"""
     add_form = CustomUserCreationForm
     add_fieldsets = (
-        (
-            None,
-            {
-                "classes": ("wide",),
-                "fields": ("username", "email", "first_name", "last_name", "password1", "password2"),
-            },
-        ),
+        (None, {
+            "classes": ("wide",),
+            "fields": ("username", "email", "first_name", "last_name", "password1", "password2"),
+        }),
     )
-    search_fields = ["first_name", "last_name", "email"]
+    search_fields = ['first_name', 'last_name', 'email']
 
 
 admin.site.unregister(User)

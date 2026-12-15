@@ -17,10 +17,10 @@ from events.v1.uploads import cleanup_sessions, finalize_session
 
 def _get_file_id(url):
     """Extract file ID from various Google Drive link formats."""
-    if "drive.google.com/file/d/" in url:
-        return url.split("/file/d/")[1].split("/")[0]
-    if "drive.google.com/open?id=" in url:
-        return urlparse(url).query.split("=")[1]
+    if 'drive.google.com/file/d/' in url:
+        return url.split('/file/d/')[1].split('/')[0]
+    if 'drive.google.com/open?id=' in url:
+        return urlparse(url).query.split('=')[1]
     return None
 
 
@@ -28,24 +28,26 @@ def _download_google_drive_file(file_id):
     """Download a file from Google Drive using a session with confirmation handling."""
     session = requests.Session()
     url = "https://drive.google.com/uc"
-    params = {"id": file_id, "export": "download"}
+    params = {'id': file_id, 'export': 'download'}
 
     response = session.get(url, params=params, stream=True, timeout=30)
     response.raise_for_status()
 
-    token = next((value for key, value in response.cookies.items() if key.startswith("download_warning")), None)
+    token = next((value for key, value in response.cookies.items() if key.startswith('download_warning')), None)
     if token:
-        params["confirm"] = token
+        params['confirm'] = token
         response = session.get(url, params=params, stream=True, timeout=30)
         response.raise_for_status()
 
-    if "text/html" in response.headers.get("content-type", ""):
+    if 'text/html' in response.headers.get('content-type', ''):
         response = session.get(
-            f"https://drive.usercontent.google.com/download?id={file_id}&confirm=t", stream=True, timeout=30
+            f"https://drive.usercontent.google.com/download?id={file_id}&confirm=t",
+            stream=True,
+            timeout=30
         )
         response.raise_for_status()
 
-        if "text/html" in response.headers.get("content-type", ""):
+        if 'text/html' in response.headers.get('content-type', ''):
             raise ValueError("Unable to download file - received HTML instead of video file")
 
     return response
@@ -83,9 +85,9 @@ def download_google_drive_video(video_asset_id, drive_link):
 
         response = _download_google_drive_file(file_id)
 
-        content_disposition = response.headers.get("content-disposition", "")
+        content_disposition = response.headers.get('content-disposition', '')
         filename = re.search('filename="(.+)"', content_disposition)
-        filename = filename.group(1) if filename else f"video_{video_asset_id}.mp4"
+        filename = filename.group(1) if filename else f'video_{video_asset_id}.mp4'
 
         _save_video_file(video_asset, response, filename)
 
@@ -118,7 +120,7 @@ def finalize_upload_session(session_id):
 
 @shared_task
 def cleanup_upload_sessions():
-    """Expire abandoned upload sessions and remove what they leave behind. Schedule it, e.g. hourly"""
+    """ Expire abandoned upload sessions and remove what they leave behind. Schedule it, e.g. hourly """
     return cleanup_sessions()
 
 

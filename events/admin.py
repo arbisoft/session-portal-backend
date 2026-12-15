@@ -10,14 +10,13 @@ from events.tasks import download_google_drive_video
 
 
 class VideoAssetAdmin(admin.ModelAdmin):
-    """Custom Admin for VideoAsset model"""
-
+    """ Custom Admin for VideoAsset model """
     form = VideoAssetForm
-    list_display = ("title", "event", "status", "duration_hh_mm_ss", "file_size_mb", "created")
-    search_fields = ("title",)
-    autocomplete_fields = ("event",)
+    list_display = ('title', 'event', 'status', 'duration_hh_mm_ss', 'file_size_mb', 'created')
+    search_fields = ('title',)
+    autocomplete_fields = ('event',)
     formfield_overrides = {
-        models.CharField: {"widget": TextInput(attrs={"style": "width: 100%"})},
+        models.CharField: {'widget': TextInput(attrs={'style': 'width: 100%'})},
     }
 
     def save_model(self, request, obj, form, change):
@@ -30,12 +29,11 @@ class VideoAssetAdmin(admin.ModelAdmin):
 
 
 class UploadSessionAdmin(admin.ModelAdmin):
-    """Read-only view of resumable upload sessions for operators"""
-
-    list_display = ("id", "owner", "filename", "status", "offset", "file_size", "expires_at", "modified")
-    list_filter = ("status",)
-    list_select_related = ("owner",)
-    search_fields = ("id", "filename", "owner__email")
+    """ Read-only view of resumable upload sessions for operators """
+    list_display = ('id', 'owner', 'filename', 'status', 'offset', 'file_size', 'expires_at', 'modified')
+    list_filter = ('status',)
+    list_select_related = ('owner',)
+    search_fields = ('id', 'filename', 'owner__email')
 
     def has_add_permission(self, request):
         return False
@@ -48,74 +46,55 @@ class UploadSessionAdmin(admin.ModelAdmin):
 
 
 class EventPresenterInline(admin.StackedInline):
-    """Custom StackedInline admin for EventPresenter"""
-
+    """ Custom StackedInline admin for EventPresenter """
     model = EventPresenter
     form = EventPresenterForm
     extra = 1
-    autocomplete_fields = ("user",)
+    autocomplete_fields = ('user',)
 
 
 class EventAdmin(admin.ModelAdmin):
-    """Custom Admin for Event model"""
-
+    """ Custom Admin for Event model """
     form = EventAdminForm
-    list_display = ("title", "event_time", "get_view_count", "get_presenters", "status")
-    search_fields = ("title", "description")
-    filter_horizontal = ("tags", "playlists")
+    list_display = ('title', 'event_time', 'get_view_count', 'get_presenters', 'status')
+    search_fields = ('title', 'description')
+    filter_horizontal = ('tags', 'playlists')
     formfield_overrides = {
-        models.CharField: {"widget": TextInput(attrs={"style": "width: 100%"})},
-        models.TextField: {"widget": Textarea(attrs={"style": "width: 100%"})},
+        models.CharField: {'widget': TextInput(attrs={'style': 'width: 100%'})},
+        models.TextField: {'widget': Textarea(attrs={'style': 'width: 100%'})},
     }
     inlines = [EventPresenterInline]
-    autocomplete_fields = ("creator",)
-    ordering = ("-event_time", "title")
-    list_editable = ("status",)
+    autocomplete_fields = ('creator', )
+    ordering = ('-event_time', 'title')
+    list_editable = ('status', )
 
     fieldsets = (
-        (
-            None,
-            {
-                "fields": (
-                    "creator",
-                    "title",
-                    "slug",
-                    "description",
-                    "event_time",
-                    "event_type",
-                    "status",
-                    "is_featured",
-                    "review_only",
-                    "tags",
-                    "playlists",
-                    "videoasset",
-                )
-            },
-        ),
+        (None, {
+            'fields': ('creator', 'title', 'slug', 'description', 'event_time',
+                       'event_type', 'status', 'is_featured', 'review_only',
+                       'tags', 'playlists', 'videoasset',)
+        }),
     )
 
     def has_delete_permission(self, request, obj=None):
-        """Do not allow deletion of Event directly"""
+        """ Do not allow deletion of Event directly """
         return False
 
     def get_queryset(self, request):
-        """Annotate the total views of an event's videos and prefetch presenters for the list"""
-        return (
-            super()
-            .get_queryset(request)
-            .annotate(total_view_count=Coalesce(models.Sum("videos__view_count"), 0))
-            .prefetch_related("presenters")
-        )
+        """ Annotate the total views of an event's videos and prefetch presenters for the list """
+        return super().get_queryset(request).annotate(
+            total_view_count=Coalesce(models.Sum('videos__view_count'), 0)
+        ).prefetch_related('presenters')
 
     def get_view_count(self, obj):
-        """Total views across the event's videos"""
+        """ Total views across the event's videos """
         return obj.total_view_count
 
     get_view_count.short_description = "Views"
     get_view_count.admin_order_field = "total_view_count"
 
     def get_presenters(self, obj):
-        """Fetch Presenter First Name and Last Name"""
+        """ Fetch Presenter First Name and Last Name """
         return ", ".join([f"{p.first_name} {p.last_name}" for p in obj.presenters.all()])
 
     get_presenters.short_description = "Presenters"
