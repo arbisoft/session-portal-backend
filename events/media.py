@@ -184,6 +184,7 @@ def ingest_source(asset, path, *, backfill=False):
     source = Path(path)
     storage = asset.video_file.storage
     original = asset.video_file.name
+    original_poster = asset.thumbnail.name
     expected = {"video_file": original, "media_version": asset.media_version, "status": asset.status}
     if backfill:
         expected.update(duration=asset.duration, playable_on_mobile=asset.playable_on_mobile)
@@ -211,6 +212,8 @@ def ingest_source(asset, path, *, backfill=False):
         if not updated:
             raise TranscodeError("Asset changed during conversion")
     except TranscodeError:
+        if asset.thumbnail and not original_poster:
+            discard(asset, Path(asset.thumbnail.path))
         if output != source:
             discard(asset, output)
         if not backfill:

@@ -11,7 +11,9 @@ from django.db import connection, connections, transaction
 from events.factories import VideoAssetFactory
 from events.media import audit
 from events.models import Event, VideoAsset
+from events.services.eligibility import change_asset
 from events.tasks import normalise_upload
+from events.tests.test_staff_apis import fake_ffmpeg
 from events.tests.test_transcoding import encode, needs_ffmpeg
 from events.v1.transcoding import probe_duration
 
@@ -97,3 +99,25 @@ def test_conversion_across_second_boundary(media_storage):
     assert asset.status == "READY" and asset.playable_on_mobile
     assert asset.duration == probe_duration(Path(asset.video_file.path)) == 7
     assert audit(asset, dry_run=True)[0]
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("mock_mp4_layout")
+@pytest.mark.parametrize("supplied", [False, True])
+def test_superseded_upload_discards_only_its_poster(media_storage, supplied):
+    """A competing settlement wins after poster generation but before publication."""
+    poster = SimpleUploadedFile("provided.jpg", b"original") if supplied else None
+    asset = VideoAssetFactory(video_file=SimpleUploadedFile("video.mp4", b"video"), thumbnail=poster)
+    posters = media_storage / "thumbnail"
+
+    def settle(pk, **kwargs):
+        if kwargs.get("status") == "READY":
+            assert len(list(posters.iterdir())) == 1
+            change_asset(pk, status="FAILED")
+        return change_asset(pk, **kwargs)
+
+    with patch("events.media.ffmpeg", fake_ffmpeg(60)), patch("events.media.change_asset", side_effect=settle):
+        normalise_upload(asset.pk)
+    asset.refresh_from_db()
+    assert asset.status == "FAILED"
+    assert [path.read_bytes() for path in posters.iterdir()] == ([b"original"] if supplied else [])
