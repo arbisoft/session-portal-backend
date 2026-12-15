@@ -101,7 +101,7 @@ def authorize_grant(grant, slug):
             error = family_error(family, timezone.now())
             if error:
                 raise MobileError(error)
-        elif grant["session"] is not None:
+        elif grant["session"] is not None or grant["purpose"] not in ("thumb", "caption"):
             raise MobileError("token_invalid")
     except (User.DoesNotExist, DeviceSession.DoesNotExist) as exc:
         raise MobileError("token_invalid") from exc

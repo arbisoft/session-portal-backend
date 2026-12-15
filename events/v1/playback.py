@@ -17,7 +17,7 @@ from events.v1.streaming import IgnoreClientContentNegotiation, stream_file_fiel
 from events.visibility import authorize_grant, resolve_asset
 from users.errors import MobileError
 from users.throttles import PlaybackThrottle
-from users.tokens import MobileJWTAuthentication, WebJWTAuthentication
+from users.tokens import MobileJWTAuthentication, WebJWTAuthentication, as_time
 
 logger = logging.getLogger("asp_api")
 
@@ -51,7 +51,11 @@ class PlaybackView(APIView):
     def get(self, request, event_slug):
         """Issue an MP4 stream and any currently available WebVTT captions."""
         asset = resolve_asset(request, event_slug)
-        path, expires = issue(request, asset, "stream", "stream/")
+        if getattr(request, "family", None):
+            path, expires = issue(request, asset, "stream", "stream/")
+        else:
+            path = f"/api/v1/events/videoasset/{asset.event.slug}/stream/"
+            expires = as_time(request.auth["exp"]) if request.auth else None
         caption = caption_url(request, asset)
         return Response(
             {

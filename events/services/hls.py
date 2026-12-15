@@ -24,6 +24,7 @@ from users.config import version_tuple
 from users.errors import MobileError
 from users.identity import advisory_lock
 from users.models import MobileAppConfig
+from users.tokens import family_error
 
 logger = logging.getLogger("asp_api")
 Status = MediaRendition.Status
@@ -291,8 +292,10 @@ def build_package(video_asset_id, media_version):
 def source_for(request, asset):
     """Offer progressive playback while the first viewer's package is being built."""
     family = getattr(request, "family", None)
-    device = family.device if family else None
-    version = request.headers.get("X-App-Version", device.app_version if device else "")
+    if not family or family_error(family, timezone.now()):
+        return None
+    device = family.device
+    version = request.headers.get("X-App-Version", device.app_version)
     if not asset.playable_on_mobile or not enabled(device, version):
         return None
     ready = HlsPackage.objects.filter(asset=asset, media_version=asset.media_version, status=Status.READY)

@@ -105,14 +105,18 @@ def test_grant_and_marker(catalog, settings):
 
 def test_web_and_epoch_invalidation(catalog, settings):
     """Neither republishing nor reattaching can resurrect a grant."""
-    _, asset = catalog
+    client, asset = catalog
     web = APIClient()
     web.credentials(HTTP_AUTHORIZATION="Bearer " + str(RefreshToken.for_user(UserFactory()).access_token))
     settings.MEDIA_SERVE_MODE = "xaccel"
     result = web.get(OBJECT + "stream/", HTTP_X_ACCEL_CAPABLE="1")
     assert result["X-Accel-Redirect"].startswith("/_protected/media/videos/")
     assert "Access-Control-Allow-Origin" not in result
-    url = web.get(OBJECT + "playback/").data["stream"]["url"]
+    web_url = web.get(OBJECT + "playback/").data["stream"]["url"]
+    assert web_url == settings.PUBLIC_API_ORIGIN + OBJECT + "stream/"
+    assert APIClient().get(web_url).status_code == 401
+    assert web.head(web_url).status_code == 200
+    url = client.get(OBJECT + "playback/").data["stream"]["url"]
     event = asset.event
     event.status = "ARCHIVED"
     event.save()
@@ -120,7 +124,7 @@ def test_web_and_epoch_invalidation(catalog, settings):
     event.status = "PUBLISHED"
     event.save()
     assert APIClient().get(url).status_code == 403
-    url = web.get(OBJECT + "playback/").data["stream"]["url"]
+    url = client.get(OBJECT + "playback/").data["stream"]["url"]
     change_asset(asset.pk, event_id=None)
     replacement = change_asset(asset.pk, event_id=event.pk, playable_on_mobile=True)
     assert replacement.association_id != asset.association_id

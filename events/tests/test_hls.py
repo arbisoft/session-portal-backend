@@ -14,11 +14,13 @@ from django.core.files.storage import FileSystemStorage
 from django.utils import timezone
 
 from events.factories import EventFactory, VideoAssetFactory
+from events.grants import sign_grant, verify
 from events.models import HlsPackage, VideoAsset
 from events.services.eligibility import change_asset
-from events.services.hls import Status, enqueue, published
+from events.services.hls import MASTER, Status, enqueue, published
 from events.tasks import generate_hls
 from events.tests.test_mobile import OBJECT, catalog
+from events.tests.test_progress import web_client
 from events.tests.test_transcoding import encode, needs_ffmpeg
 from events.tests.test_video_stream import body
 from users.models import DeviceSession, MobileAppConfig, default_flags
@@ -97,7 +99,9 @@ def inspect_links(receiver, url, asset):
         assert child.split("?")[1] == url.split("?")[1]
         assert receiver.options(child).status_code == 204
         assert receiver.head(child)["Access-Control-Allow-Origin"] == "*"
-    assert b"Hello" in body(receiver.get(cue))
+    cues = body(receiver.get(cue)).splitlines()
+    assert b"Hello" in cues
+    assert b"X-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000" in cues
     assert b"ftyp" in body(receiver.get(init))
     assert b"moof" in body(receiver.get(segment))
     accelerated = receiver.get(segment, HTTP_X_ACCEL_CAPABLE="1")
@@ -149,3 +153,20 @@ def test_publication_policy(package, django_capture_on_commit_callbacks):
             change_asset(candidate.pk, playable_on_mobile=True)
             assert not queued.called
     queued.assert_called_once_with(args=[candidate.pk, candidate.media_version], queue="media")
+
+
+def test_web_and_unbound_grants(package):
+    """A valid web token or a signed null session cannot authorize any part of the tree."""
+    client, asset = package
+    HlsPackage.objects.create(
+        asset=asset, media_version=asset.media_version, status=Status.READY, inventory={"360": 1}
+    )
+    web = web_client()
+    assert web.get(PLAY).data["hls"] is None
+    url = client.get(PLAY, **HEADERS).data["hls"]["url"]
+    grant = verify(url.split("?st=")[1], "hls", MASTER)
+    for route in (MASTER, "hls/s/360/0.m4s"):
+        assert web.get(OBJECT + route).status_code == 401
+        for principal in ("web", "mobile"):
+            token = sign_grant({**grant, "client": principal, "session": None})
+            assert APIClient().get(OBJECT + route + "?st=" + token).status_code == 401

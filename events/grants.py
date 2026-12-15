@@ -31,6 +31,8 @@ def issue(request, asset, purpose, selector, *, license_row=None):
     """Bind a short-lived URL to the current user, content versions and object selector."""
     now = timezone.now()
     family = getattr(request, "family", None)
+    if not family and purpose not in ("thumb", "caption"):
+        raise MobileError("token_invalid")
     end = now + timedelta(seconds=86400 if purpose == "thumb" else min(21600, asset.duration + 7200))
     if license_row:
         end = min(now + timedelta(days=1), license_row.offline_valid_until)

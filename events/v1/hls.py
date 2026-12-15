@@ -87,7 +87,7 @@ class HlsView(MediaView):
         asset = request.granted_asset
         family_id = request.auth["session"]
         device = UserDevice.objects.filter(active_session_id=family_id).first() if family_id else None
-        if (family_id and not device) or not asset.playable_on_mobile or not enabled(device):
+        if not device or not asset.playable_on_mobile or not enabled(device):
             raise MobileError("not_found", 404)
         job = HlsPackage.objects.filter(asset=asset, media_version=asset.media_version, status=Status.READY).first()
         if not job:
