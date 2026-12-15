@@ -2,6 +2,7 @@
 
 # pylint: disable=redefined-outer-name
 import hashlib
+import json
 import shutil
 import socket
 import subprocess
@@ -20,7 +21,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from django.contrib.auth.models import Group
 from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage, InMemoryStorage
-from django.http import HttpResponse
+from django.http import HttpResponse, JsonResponse, StreamingHttpResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -735,3 +736,18 @@ def test_caption_checksum_uses_storage_once(library, monkeypatch):
         opened.assert_called_once_with("en.vtt", "rb")
     assert issued["captions"][0]["url"] != refreshed["captions"][0]["url"]
     assert refreshed["captions"][0]["sha256"] == hashlib.sha256(VTT).hexdigest()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_slashless_file_and_preserved_codes(rf):
+    """CommonMiddleware must never send native transfers to a redirect target."""
+    path = ROOT + str(uuid.uuid4()) + "/file?dt=invalid"
+    response = APIClient().get(path)
+    assert response.status_code >= 400 and len(response.content) <= 4096
+    for status, code in [(401, "download_token_expired"), (410, "license_revoked")]:
+        large = JsonResponse({"detail": "x" * 5000, "code": code}, status=status)
+        stream = StreamingHttpResponse([large.content], status=status, content_type="application/json")
+        for original in (large, stream):
+            bounded = download_errors(lambda _, value=original: value)(rf.get(path))
+            assert bounded.status_code == status and len(bounded.content) <= 4096
+            assert json.loads(bounded.content)["code"] == code
