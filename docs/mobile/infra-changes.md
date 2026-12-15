@@ -2,6 +2,14 @@
 
 Apply in the infrastructure repository through its normal review process. These are BE-0 excerpts. Production A remains VPN-only. Review runs on a separate registrable domain, VM, network and data plane, with no production credentials or VPN routes. Never enable a public staff include based on this document. Review has synthetic review_only rows only, no production data imports, Google, web frontend, staff login or remote notification providers.
 
+## Google binding gate
+
+Run on the staff service only. Import the restricted provider history with `python manage.py seed_google_identities verified.csv` (columns `user_id,email,sub,verified`, with `true` for verified rows). Import skips automatic links with contradictory history, unverified evidence or a recorded last login over 90 days ago. A missing login date is unknown. Staff follow the same rules. Legacy web sign-in still binds an unclaimed matching account after Google authentication. A linked subject cannot be transferred by this process.
+
+Run `python manage.py reconcile_google_identities` on a private console to inspect pending evidence. Verify the account, current email and Google subject independently before running `python manage.py reconcile_google_identities --release REVIEW_ID --operator OPERATOR_ID --reason TICKET_REFERENCE`. The decision and timestamp are stored with the evidence. Correct conflicting account ownership before retrying.
+
+Require `python manage.py reconcile_google_identities --check` to exit zero before staff cutover. Stop deployment on failure. It checks active accounts with a login or outstanding token issued in the last 90 days, including web tokens issued before login timestamps were recorded.
+
 ## Runtime
 
 Use these Ansible variables for the backend service, workers and single scheduler. Set the trusted address to the actual nginx peer seen by gunicorn. Block direct access to gunicorn except from nginx and the VPN-only server BFF. For loopback Redis the containers use host networking. Otherwise use the private service name in both URLs. Use a dedicated Django key, Fernet key, and a separate ordered pair of at least 32-byte random media keys per environment. Supply the current key first. Remove the previous key only after 24 hours. Keep all secrets in the vault and run secret-bearing tasks with no_log.
@@ -261,7 +269,7 @@ location = /.well-known/{{ name }} {
 ## Rollout checks
 
 1. Inventory historical caption and thumbnail names before tightening the bridge. Ensure every active web build supports the public origin and root-relative paths. Deploy the Phase 1 web reader first. Test a fully loaded pre-cutover tab after seven days, including login in another tab. Hold cutover if build inventory or retirement cannot be verified.
-2. Freeze event writes, drain old writers and run migrations. Reconcile the verified, access-controlled user history using `python manage.py seed_google_identities verified.csv`. Quarantined users need audited manual reconciliation. Verify each event has one matching canonical claim, then unfreeze. Set up reviewer group membership and future profile deadlines only in the synthetic environment.
+2. Freeze event writes, drain old writers and run migrations. Reconcile the verified, access-controlled user history using `python manage.py seed_google_identities verified.csv`. Run the Google binding gate below before staff cutover. Verify each event has one matching canonical claim, then unfreeze. Set up reviewer group membership and future profile deadlines only in the synthetic environment.
 3. Run `python manage.py audit_media --dry-run` against a migrated snapshot. On release run `python manage.py audit_media`, check every failure and schedule `python manage.py backfill_normalise --batch 3 --sleep 120` off hours. Verify codec and disk inventory before alpha.
 4. Start with Django mode and VPN-only thumbnail and caption aliases. Test old and Phase 1 web builds against both nginx and direct server upstream. Check login, cards, search, posters, actual VTT cue rendering, HEAD, seek, If-Range and If-Match. Enable acceleration and remove only the raw video alias after both upstream paths pass. The client must never see a loopback or doubled origin.
 5. Enable protected poster and caption URLs only after M2 variants and VTT conversions exist. Repeat the matrix before removing the bridge. Roll back to Django serving with the last compatible web build and keep removed aliases closed.

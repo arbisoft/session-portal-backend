@@ -93,21 +93,6 @@ def test_legacy_seed_and_recycling():
     assert GoogleIdentity.objects.count() == 1
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("privileged", [True, False])
-def test_quarantine(privileged):
-    """Exclude privileged and dormant accounts from automatic seeding."""
-    user = User.objects.create_user(
-        username="person@example.org_123",
-        email="person@example.org",
-        is_staff=privileged,
-        date_joined=timezone.now() - timedelta(days=1 if privileged else 91),
-    )
-    with pytest.raises(MobileError):
-        resolve_google({"email": user.email, "sub": "123"}, seed_user_id=user.pk)
-    assert not GoogleIdentity.objects.exists()
-
-
 def test_logging_filters():
     """Strip credentials and search text from errors and breadcrumbs."""
 

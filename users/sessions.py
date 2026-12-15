@@ -9,6 +9,7 @@ from datetime import timedelta
 from cryptography.fernet import Fernet, InvalidToken
 
 from django.conf import settings
+from django.contrib.auth.models import update_last_login
 from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
@@ -195,6 +196,7 @@ def login(data, *, claims=None, reviewer=None):  # pylint: disable=too-many-loca
     )
     pair = mint_pair(family, now)
     family.save(force_insert=True)
+    update_last_login(None, user)
     for field, value in metadata.items():
         setattr(device, field, value)
     device.active_session = family

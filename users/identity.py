@@ -78,54 +78,71 @@ def verify_google_proof(token, now):
 
 
 def conflict():
-    """Require human reconciliation instead of linking by email."""
+    """Reject competing claims without exposing personal information."""
     logger.error("Google identity conflict requires audited reconciliation")
     raise MobileError("identity_conflict", 409)
 
 
+def seed_issue(user, sub):
+    """Use legacy usernames only as historical evidence during import."""
+    if user.last_login and user.last_login < timezone.now() - timedelta(days=90):
+        return "dormant"
+    if user.username.lower().startswith(user.email.lower() + "_") and not user.username.endswith("_" + sub):
+        return "legacy_mismatch"
+    if User.objects.filter(username__endswith="_" + sub).exclude(pk=user.pk).exists():
+        return "legacy_collision"
+    return None
+
+
+def first_link(claims, matches, seed_user_id, legacy_web, release):
+    """Allow the legacy web flow to adopt an unbound account after Google authentication."""
+    sub, email = claims["sub"], claims["email"]
+    if seed_user_id is not None:
+        user = User.objects.select_for_update().get(pk=seed_user_id)
+        if user.email.lower() != email or matches.exclude(pk=user.pk).exists():
+            conflict()
+        if not release and (issue := seed_issue(user, sub)):
+            raise MobileError(issue, 400)
+    elif matches.exists():
+        if not legacy_web:
+            conflict()
+        user = User.objects.select_for_update().filter(email__iexact=email).order_by("pk").first()
+        if not user or matches.filter(google_identity__isnull=False).exists():
+            conflict()
+    else:
+        user = User.objects.create_user(
+            username=f"google_{uuid.uuid4().hex}",
+            email=email,
+            first_name=claims.get("given_name", "")[:150],
+            last_name=claims.get("family_name", "")[:150],
+        )
+    GoogleIdentity.objects.create(user=user, iss=ISSUER, sub=sub, email_at_link=email)
+    return user
+
+
 @transaction.atomic
-def resolve_google(claims, *, seed_user_id=None):
-    """A legacy suffix is evidence for reconciliation only, never a login credential."""
+def resolve_google(claims, *, seed_user_id=None, legacy_web=False, release=False):
+    """Serialize verified links and retain ownership of previously linked addresses."""
     sub = claims["sub"]
     email = claims["email"].strip().lower()
-    if not sub or len(sub) > 255 or len(email) > 254:
-        conflict()
+    if not sub or len(sub) > 255 or not email or len(email) > 254:
+        raise MobileError("google_token_invalid", 400)
     advisory_lock("google-sub", sub)
     advisory_lock("google-email", email)
     identity = GoogleIdentity.objects.select_for_update().filter(iss=ISSUER, sub=sub).first()
-    matches = User.objects.filter(
-        Q(email__iexact=email) | Q(username__endswith="_" + sub) | Q(google_identity__email_at_link__iexact=email)
-    )
+    matches = User.objects.filter(Q(email__iexact=email) | Q(google_identity__email_at_link__iexact=email))
     try:
         if identity:
             user = User.objects.select_for_update().get(pk=identity.user_id)
-            if matches.exclude(pk=user.pk).exists() or seed_user_id not in (None, user.pk):
+            if seed_user_id not in (None, user.pk) or (seed_user_id and user.email.lower() != email):
                 conflict()
-            if user.email != email:
+            if user.email.lower() != email:
+                if matches.exclude(pk=user.pk).exists():
+                    conflict()
                 user.email = email
                 user.save(update_fields=["email"])
         else:
-            if seed_user_id:
-                user = User.objects.select_for_update().get(pk=seed_user_id)
-                stale = (user.last_login or user.date_joined) < timezone.now() - timedelta(days=90)
-                quarantined = stale or user.is_staff or user.is_superuser
-                if (
-                    quarantined
-                    or matches.exclude(pk=user.pk).exists()
-                    or user.email.lower() != email
-                    or user.username.lower() != f"{email}_{sub}".lower()
-                ):
-                    conflict()
-            elif matches.exists():
-                conflict()
-            else:
-                user = User.objects.create_user(
-                    username=f"google_{uuid.uuid4().hex}",
-                    email=email,
-                    first_name=claims.get("given_name", "")[:150],
-                    last_name=claims.get("family_name", "")[:150],
-                )
-            GoogleIdentity.objects.create(user=user, iss=ISSUER, sub=sub, email_at_link=email)
+            user = first_link({**claims, "email": email}, matches, seed_user_id, legacy_web, release)
     except IntegrityError:
         conflict()
     if not user.is_active:

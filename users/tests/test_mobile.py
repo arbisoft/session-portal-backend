@@ -115,6 +115,7 @@ def credentials(data, pair):
 def test_login_order_replay_and_replacement(session):
     """Verify that only the winning login can recover its credentials."""
     data, pair, did = session
+    assert DeviceSession.objects.get().user.last_login
     assert post(LOGIN, data).data == pair
     assert post(LOGIN, {**data, "id_token": "two"}).data["code"] == "idempotency_conflict"
     assert post(LOGIN, {**data, "login_attempt_id": str(uuid.uuid4())}).data["last_login_seq"] == 1

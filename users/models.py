@@ -32,6 +32,27 @@ class GoogleIdentity(models.Model):
         constraints = [models.UniqueConstraint(fields=["iss", "sub"], name="uniq_google_subject")]
 
 
+class GoogleLinkReview(models.Model):
+    """Keep rejected seed evidence and the operator decision together."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    email = models.EmailField()
+    sub = models.CharField(max_length=255)
+    cause = models.CharField(max_length=32)
+    created_at = models.DateTimeField(auto_now_add=True)
+    released_at = models.DateTimeField(null=True)
+    operator = models.CharField(max_length=150, blank=True)
+    reason = models.TextField(blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["user", "email", "sub"], name="unique_google_link_review")
+        ]
+
+    def __str__(self):
+        return f"Google link review {self.pk} for user {self.user_id}"
+
+
 class UserDevice(models.Model):
     """Persist installation ownership and registration counters across sign-ins."""
 

@@ -106,6 +106,8 @@ class TestLoginWithEmailAPI:
         assert response.status_code == status.HTTP_200_OK
         assert "refresh" in response.data
         assert "access" in response.data
+        user.refresh_from_db()
+        assert user.last_login
         assert response.data["user_info"]["first_name"] == user.first_name
         assert response.data["user_info"]["last_name"] == user.last_name
 

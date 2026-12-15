@@ -9,9 +9,11 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
 from django.contrib.auth.base_user import AbstractBaseUser
+from django.contrib.auth.models import update_last_login
 from django.db.models import Q
 
 from arbisoft_sessions_portal.services.google.google_user_info import GoogleUserInfoService
+from users.errors import MobileError
 from users.identity import resolve_google
 from users.permissions import IsStaffPermission
 from users.tokens import MobileJWTAuthentication
@@ -101,11 +103,15 @@ class LoginUserView(APIView):
         if user_info.get("hd") not in ["arbisoft.com", "edly.io"] and settings.ALLOW_ONLY_INTERNAL_USERS:
             raise ValidationError("Not arbisoft user.")
 
-        if not user_info.get('id') or user_info.get('verified_email') is False:
+        if not user_info.get('id') or not user_info.get('email') or user_info.get('verified_email') is False:
             raise ValidationError("Google Authentication failed")
-        user = resolve_google({**user_info, 'sub': user_info['id']})
+        try:
+            user = resolve_google({**user_info, 'sub': user_info['id']}, legacy_web=True)
+        except MobileError as exc:
+            return Response(["Google Authentication failed"], status=exc.status_code)
 
         refresh = RefreshToken.for_user(user)
+        update_last_login(None, user)
 
         return Response({
             'refresh': str(refresh),
@@ -206,6 +212,7 @@ class LoginWithEmailView(APIView):
             raise ValidationError("Invalid email or password")
 
         refresh = RefreshToken.for_user(user)
+        update_last_login(None, user)
         return Response({
             'refresh': str(refresh),
             'access': str(refresh.access_token),
