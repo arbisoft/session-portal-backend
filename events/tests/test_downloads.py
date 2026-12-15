@@ -695,8 +695,7 @@ def test_cosmetic_edits_and_stale_grant(library, settings, mode):
             if mode == "xaccel":
                 assert "X-Accel-Redirect" in response
             else:
-                assert response.status_code == 206
-            response.close()
+                assert response.status_code == 206 and body(response)
     assert validate(client, item(data))["status"] == "updated"
     VideoAssetFactory(event=asset.event).delete()
     for url in urls:
@@ -707,4 +706,18 @@ def test_cosmetic_edits_and_stale_grant(library, settings, mode):
     for url in [renewed.json()["url"], renewed.json()["captions"][0]["url"]]:
         response = receiver.get(url, HTTP_X_ACCEL_CAPABLE="1")
         assert response.status_code == 200
-        response.close()
+        if mode == "django":
+            assert body(response)
+
+
+def test_client_version_and_reattestation(library):
+    """Client state cannot revoke a live row. An exhausted grace window requires authentication."""
+    client, _, _ = library
+    entry = item(issue(library).json())
+    entry["media_version"] += 1
+    assert validate(client, entry)["status"] == "valid"
+    DeviceSession.objects.update(last_attested_at=timezone.now() - timedelta(days=31))
+    response = client.post(ROOT + "validate/", {"licenses": [entry]}, format="json")
+    assert response.status_code == 401 and response.json()["code"] == "reattest_required"
+    row = DownloadLicense.objects.get()
+    assert not row.revoked_at and row.revision == 1

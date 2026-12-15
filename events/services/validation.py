@@ -39,7 +39,7 @@ def extend(row: DownloadLicense, item: dict, now: datetime) -> dict:
     until = deadline(row.session, now)
     expired = row.offline_valid_until <= now
     if until <= now:
-        return result(row, "expired", "reattest_required")
+        raise MobileError("reattest_required", 401)
     asset = row.video_asset
     modified = max(asset.event.modified, asset.modified)
     refresh = item["modified"] != modified
@@ -86,8 +86,6 @@ def validate_one(session: DeviceSession, item: dict) -> dict:
     row.session = family
     now = timezone.now()
     reason = denial(row, now)
-    if not reason and row.media_version != item["media_version"]:
-        reason = "media_changed"
     if reason:
         revoke(row, reason, now)
         if reason == "media_changed":

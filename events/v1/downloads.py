@@ -221,7 +221,7 @@ class ValidateView(LibraryView):
 
     @extend_schema(
         request=ValidationRequestSerializer,
-        responses={200: ValidationResponseSerializer, 400: DownloadErrorSerializer},
+        responses={200: ValidationResponseSerializer, 400: DownloadErrorSerializer, 401: DownloadErrorSerializer},
     )
     def post(self, request: Request) -> Response:
         """Refresh rights without requiring another media transfer."""
