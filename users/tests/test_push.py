@@ -5,6 +5,7 @@ from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace
 
 import httpx
+import jwt
 import pytest
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
@@ -36,10 +37,10 @@ from users.models import (
 from users.push import delivery, preview, providers, publication, revoke
 from users.push.quiet import quiet_end
 from users.sessions import digest
-from users.tests.engagement import mobile, publish
+from users.tests.engagement import mobile, publish, uid
 from users.tests.test_mobile import post, race
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = pytest.mark.django_db
 
 
 class FakeProvider:
@@ -87,6 +88,7 @@ def registered(mobile):
     return phone
 
 
+@pytest.mark.django_db(transaction=True)
 def test_real_publication_path(mobile, monkeypatch):
     """Freeze the serializer's initial taxonomy and resume interrupted one-row batches."""
     phone, tag = mobile(), TagFactory()
@@ -292,6 +294,7 @@ def test_preview_policy(registered, isolated):
         assert ("pv" in isolated.messages[-1].data) == expected
 
 
+@pytest.mark.django_db(transaction=True)
 def test_revoke_after_commit(registered, isolated, settings, monkeypatch):
     """A background revoke uses only the previous family ID and never creates a durable delivery."""
     settings.ORIGIN_ID = "staff-prod"
@@ -334,3 +337,98 @@ def test_quiet_dst():
     fold = datetime(2026, 11, 1, 5, 45, tzinfo=UTC)
     assert quiet_end(prefs, zone, fold) == fold.replace(hour=6, minute=30)
     assert quiet_end(prefs, "Asia/Karachi", fold) == fold
+
+
+def test_quarantine_until_new_destination(registered, isolated):
+    """A topic or environment error must not destroy a device's push token."""
+    claim = delivery.claim_due()
+    message = delivery.prepare(claim)
+    delivery.settle(claim, message, ("failed", "apns_quarantined"))
+    assert registered.device.push_token == "shared" and registered.device.push_quarantined
+    registered.put(registered.intent(local_unread=4))
+    publish()
+    fan_out()
+    isolated.drain()
+    assert not isolated.messages
+    registered.put(registered.intent(apns_environment="production"))
+    assert not registered.device.push_quarantined
+    publish()
+    fan_out()
+    isolated.drain()
+    assert len(isolated.messages) == 1
+
+
+def test_apns_transport(registered, settings, monkeypatch, tmp_path):
+    """Exercise actual ES256 signing and HTTP requests without using provider credentials."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    signing_file = tmp_path / "test.p8"
+    signing_file.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        )
+    )
+    settings.APNS_TEAM_ID = "test-team"
+    settings.APNS_KEY_ID = "test-key"
+    settings.APNS_KEY_FILE = str(signing_file)
+    provider = providers.DirectProvider()
+    requests = []
+
+    def receive(request):
+        requests.append(request)
+        return httpx.Response(200)
+
+    provider.client.close()
+    with httpx.Client(transport=httpx.MockTransport(receive)) as client:
+        provider.client = client
+        delivery.send_due(provider)
+        assert requests[0].url.host == "api.sandbox.push.apple.com"
+        assert requests[0].url.path.endswith(registered.device.push_token)
+        authorization = requests[0].headers["authorization"]
+        assert authorization == provider.authorize()
+        claims = jwt.decode(authorization.split()[1], key.public_key(), algorithms=["ES256"])
+        assert claims["iss"] == "test-team"
+        monkeypatch.setattr(providers, "time", SimpleNamespace(time=lambda: claims["iat"] + 3000))
+        assert authorization != provider.authorize()
+
+
+def test_fcm_transport(mobile, monkeypatch):
+    """The real SDK encoder receives a data-only message and its response maps to the right claim."""
+    phone = mobile(platform="android")
+    phone.put()
+    publish()
+    fan_out()
+    messages = []
+
+    def send(batch, app):
+        assert app == "fake"
+        messages.extend(batch)
+        return SimpleNamespace(responses=[SimpleNamespace(exception=exceptions.InvalidArgumentError("bad"))])
+
+    monkeypatch.setattr(providers, "firebase_app", lambda: "fake")
+    monkeypatch.setattr(messaging, "send_each", send)
+    provider = providers.DirectProvider()
+    delivery.send_due(provider)
+    provider.client.close()
+    assert len(messages) == 1 and messages[0].token == phone.device.push_token
+    assert messages[0].android.priority == "high" and messages[0].data["tag"].startswith("ns-")
+    assert PushDelivery.objects.get().last_error == "invalid_argument"
+
+
+def test_travel_and_preference_reschedule(registered, monkeypatch):
+    """A changed installation zone or a disabled quiet period can release an existing hold."""
+    now = timezone.now().replace(hour=23, minute=0, second=0, microsecond=0)
+    monkeypatch.setattr("users.subscriptions.timezone", SimpleNamespace(now=lambda: now))
+    url = "/api/v1/me/notification-settings/"
+    body = {
+        "field": "quiet_hours",
+        "value": {"start": "22:00", "end": "07:00"},
+        "mutation_id": uid(),
+        "base_revision": 0,
+    }
+    registered.client.patch(url, body, format="json")
+    assert PushDelivery.objects.get().deliver_after == now + timedelta(hours=8)
+    monkeypatch.setattr("users.devices.timezone", SimpleNamespace(now=lambda: now))
+    registered.put(registered.intent(timezone="Asia/Tokyo"))
+    assert PushDelivery.objects.get().deliver_after == now
+    registered.client.patch(url, dict(body, value=None, base_revision=1, mutation_id=uid()), format="json")
+    assert PushDelivery.objects.get().deliver_after == now

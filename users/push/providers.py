@@ -1,7 +1,6 @@
 """Provider adapters return bounded outcome codes, never raw credential-bearing exceptions."""
 
 import json
-import logging
 import time
 from dataclasses import dataclass
 from functools import lru_cache
@@ -17,7 +16,6 @@ from django.conf import settings
 
 from users.push.preview import routing_bytes, seal
 
-logger = logging.getLogger("asp_api")
 FALLBACK = {"title": "New session available", "body": "Open Sessions to see what's new"}
 ROUTE = ("v", "origin_id", "session_id", "notification_id", "event_id", "type")
 ACCEPTED, INVALID, FAILED, RETRY = "accepted", "invalid_token", "failed", "retry"

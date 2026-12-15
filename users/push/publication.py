@@ -118,10 +118,15 @@ def reasons_for(users, targets):
     """Choose one deterministic matching reason per recipient without exposing hidden target names."""
     followers = [user.pk for user in users if user.matches and user.wants_matches]
     matches = matched_follows(targets).filter(user_id__in=followers).order_by("target_type", "target_id")
-    names = {kind: target_names(users[0], kind, targets[kind]) for kind in TARGETS}
+    names = targets.get("names")
+    if names is None:
+        names = {
+            kind: {str(key): name for key, name in target_names(users[0], kind, targets[kind]).items()}
+            for kind in TARGETS
+        }
     reasons = {}
     for row in matches:
-        name = names[row.target_type].get(row.target_id)
+        name = names[row.target_type].get(str(row.target_id))
         if name:
             reasons.setdefault(row.user_id, {"type": row.target_type, "name": name})
     return reasons
@@ -166,6 +171,7 @@ def schedule(notices):
             user_id__in=by_user,
             kind="google",
             device__notifications_enabled=True,
+            device__push_quarantined=False,
             device__push_token__isnull=False,
             device__push_provider__in=["fcm", "apns"],
         )

@@ -87,7 +87,12 @@ def allowed(row, prefs, now):
     family, device, notice = row.session, row.device, row.notification
     if not enabled() or family_error(family, now) or family.user.groups.filter(name=REVIEWERS).exists():
         return False
-    if not device.notifications_enabled or not device.push_token or device.push_provider not in ("apns", "fcm"):
+    if (
+        device.push_quarantined
+        or not device.notifications_enabled
+        or not device.push_token
+        or device.push_provider not in ("apns", "fcm")
+    ):
         return False
     if (
         notice.user_id != family.user_id
@@ -170,6 +175,9 @@ def settle(claim, message, result):
     if outcome == providers.RETRY:
         retry(row, now, error)
         return
+    if error == "apns_quarantined":
+        device.push_quarantined = True
+        device.save(update_fields=["push_quarantined"])
     if outcome == providers.INVALID:
         clear_token(device, now)
     if outcome == providers.ACCEPTED:

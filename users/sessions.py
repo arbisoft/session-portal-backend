@@ -116,6 +116,7 @@ def reset_registration(device, now, *, replacement=False):
     device.push_provider = device.apns_environment = ""
     device.local_unread = 0
     device.notifications_enabled = False
+    device.push_quarantined = False
     device.active_session = None
     device.save()
 

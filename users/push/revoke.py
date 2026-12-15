@@ -23,7 +23,12 @@ def production():
 def enqueue_revoke(family):
     """Snapshot before clearing and keep raw tokens out of broker messages and logs."""
     device = family.device
-    if not production() or not device.push_token or device.active_session_id != family.pk:
+    if (
+        not production()
+        or device.push_quarantined
+        or not device.push_token
+        or device.active_session_id != family.pk
+    ):
         return
     snapshot = [device.push_provider, device.push_token, device.apns_environment, str(family.pk)]
     try:

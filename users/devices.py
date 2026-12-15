@@ -187,6 +187,7 @@ def assign(device, prior, data, counters, now):
             advance_ownership(counters[digest(device.push_token)], now)
         device.token_generation += 1
         device.push_token = token
+        device.push_quarantined = False
 
 
 def save_registration(device, prior, data):
@@ -198,11 +199,15 @@ def save_registration(device, prior, data):
     if receipt:
         return replay(receipt, request_hash)
     check_versions(device, data)
+    if device.push_token and not data["push_provider"]:
+        raise MobileError("invalid", 400)
     now = timezone.now()
     if data.get("push_token"):
         counters = lock_counters([device], now, data["push_token"])
         assign(device, prior, data, counters, now)
     changed_zone = device.timezone != data["timezone"]
+    if device.apns_environment != (data["apns_environment"] or ""):
+        device.push_quarantined = False
     for field in (
         "push_provider",
         "apns_environment",
@@ -213,7 +218,7 @@ def save_registration(device, prior, data):
         "timezone",
         "local_unread",
     ):
-        setattr(device, field, data[field] or "" if field in ("push_provider", "apns_environment") else data[field])
+        setattr(device, field, "" if data[field] is None else data[field])
     device.registration_revision += 1
     device.save()
     family.preview_kid = data.get("preview_kid") or ""
@@ -221,6 +226,7 @@ def save_registration(device, prior, data):
     family.last_seen_at = now
     family.save(update_fields=["preview_kid", "preview_pubkey", "last_seen_at"])
     if changed_zone:
+        advisory_lock("prefs", family.user_id)
         prefs = NotificationPreference.objects.filter(user_id=family.user_id).first() or NotificationPreference()
         reschedule(prefs, now, session=family)
     result = snapshot(device)

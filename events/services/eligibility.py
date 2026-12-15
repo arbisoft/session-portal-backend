@@ -13,11 +13,15 @@ from events.slugs import writable
 
 def publication_targets(event):
     """Freeze the original audience before later taxonomy edits or republication."""
+    names = {
+        "tag": {str(row.pk): row.name for row in event.tags.order_by("pk")},
+        "playlist": {str(row.pk): row.name for row in event.playlists.order_by("pk")},
+        "presenter": {str(row.pk): row.get_full_name() or "Presenter" for row in event.presenters.order_by("pk")},
+    }
     return {
         "review_only": event.review_only,
-        "tag": list(event.tags.order_by("pk").values_list("pk", flat=True)),
-        "playlist": list(event.playlists.order_by("pk").values_list("pk", flat=True)),
-        "presenter": list(event.presenters.order_by("pk").values_list("pk", flat=True)),
+        "names": names,
+        **{kind: list(map(int, values)) for kind, values in names.items()},
     }
 
 

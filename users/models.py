@@ -59,6 +59,7 @@ class UserDevice(models.Model):
     device_id = models.UUIDField(primary_key=True)
     installation_secret_hash = models.CharField(max_length=64)
     push_eviction_seq = models.PositiveBigIntegerField(default=0)
+    push_quarantined = models.BooleanField(default=False)
     platform = models.CharField(max_length=10, choices=PLATFORMS)
     model = models.CharField(max_length=64, blank=True)
     os_version = models.CharField(max_length=32, blank=True)
@@ -126,7 +127,7 @@ class DeviceRegistrationReceipt(models.Model):
     operation_id = models.UUIDField()
     request_hash = models.CharField(max_length=64)
     response_json = models.JSONField()
-    created_at = models.DateTimeField(auto_now_add=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:
         constraints = [
@@ -149,7 +150,7 @@ class ReattestProofUse(models.Model):
     session = models.ForeignKey(DeviceSession, on_delete=models.CASCADE)
     request_hash = models.CharField(max_length=64)
     recovery_id = models.UUIDField(null=True, unique=True)
-    retain_until = models.DateTimeField()
+    retain_until = models.DateTimeField(db_index=True)
     created_at = models.DateTimeField()
 
 
@@ -232,10 +233,18 @@ class Notification(models.Model):
     title = models.CharField(max_length=200)
     body = models.CharField(max_length=300, blank=True)
     data = models.JSONField(default=dict)
-    created_at = models.DateTimeField(auto_now_add=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     read_at = models.DateTimeField(null=True)
     display_at = models.DateTimeField()
     user_seq = models.PositiveBigIntegerField()
+
+    def save(self, *args, **kwargs):
+        if self._state.adding:  # pylint: disable=protected-access
+            from users.inbox import insert_notifications  # pylint: disable=import-outside-toplevel,cyclic-import
+
+            insert_notifications([self])
+            return
+        super().save(*args, **kwargs)
 
     class Meta:
         indexes = [models.Index(fields=["user"], condition=Q(read_at__isnull=True), name="notif_unread")]
@@ -293,8 +302,10 @@ class FollowState(FollowKey):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["user", "target_type", "target_id"], name="uniq_follow")]
-        indexes = [models.Index(fields=["target_type", "target_id", "following"]),
-                   models.Index(fields=["following", "updated_at"])]
+        indexes = [
+            models.Index(fields=["target_type", "target_id", "following"]),
+            models.Index(fields=["following", "updated_at"]),
+        ]
 
 
 class FollowFloor(FollowKey):
