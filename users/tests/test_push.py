@@ -392,6 +392,7 @@ def test_apns_transport(registered, settings, monkeypatch, tmp_path):
         assert authorization != provider.authorize()
 
 
+@pytest.mark.filterwarnings("error::DeprecationWarning")
 def test_fcm_transport(mobile, monkeypatch):
     """The real SDK encoder receives a data-only message and its response maps to the right claim."""
     phone = mobile(platform="android")

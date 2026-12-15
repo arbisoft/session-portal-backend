@@ -2,6 +2,7 @@
 
 import json
 import time
+import warnings
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -59,7 +60,7 @@ def alert(device, family, notice, badge):
 
 
 def fcm_message(message):
-    """Use data-only high-priority messages so Android always runs its local privacy gate."""
+    """The mobile client registers FCM registration tokens, not Firebase installation IDs."""
     data = message.data.copy()
     collapse = None
     if not message.revoke:
@@ -74,9 +75,12 @@ def fcm_message(message):
             data["pv"] = json.dumps(data["pv"], separators=(",", ":"))
             if len(json.dumps(data).encode()) > 4096:
                 del data["pv"]
-    return messaging.Message(
-        token=message.token, data=data, android=messaging.AndroidConfig(priority="high", collapse_key=collapse)
-    )
+    android = messaging.AndroidConfig(priority="high", collapse_key=collapse)
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore", r"^Message\.token is deprecated\. Use Message\.fid instead\.$", DeprecationWarning
+        )
+        return messaging.Message(token=message.token, data=data, android=android)
 
 
 def fcm_outcome(error):
