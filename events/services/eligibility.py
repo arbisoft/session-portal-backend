@@ -137,6 +137,10 @@ def invalidate_media(asset: VideoAsset, changes: dict, moved: bool) -> None:
         revoke_licenses(timezone.now(), "not_supported", video_asset_id=asset.pk)
     if (moved and changes["event_id"] is not None) or "video_file" in changes or "captions_file" in changes:
         if not moved and "video_file" not in changes:
+            # Pin the immutable ladder through delayed admission, retries and successive caption edits.
+            HlsPackage.objects.filter(asset=asset).exclude(inventory={}).filter(
+                Q(media_version=asset.media_version, status="READY") | Q(reuse_for_version=asset.media_version)
+            ).update(reuse_for_version=asset.media_version + 1)
             asset.renditions.filter(kind="mp4", media_version=asset.media_version, status="READY").update(
                 media_version=asset.media_version + 1, modified=timezone.now()
             )

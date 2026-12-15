@@ -85,6 +85,11 @@ def prune_package(pk: int) -> None:
         ).first()
         if not job:
             return
+        if job.reuse_for_version and playable_assets("mobile").filter(
+            pk=job.asset_id, media_version=job.reuse_for_version,
+            event__status="PUBLISHED", event__review_only=settings.REVIEW_ENVIRONMENT,
+        ).exists():
+            return
         root = asset_root(job.retired_asset_id)
         target = root / str(job.media_version)
         if target.is_symlink():

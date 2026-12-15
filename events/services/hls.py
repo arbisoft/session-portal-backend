@@ -179,8 +179,38 @@ def subtitles(field, folder, duration):
     return count
 
 
-def package_files(asset, folder):
-    """Probe the selected streams, encode each output and construct the master manifest."""
+def link_variants(source, folder):
+    """Share only inventory-listed, immutable video objects. Never edit the previous tree."""
+    root = folder.parent / str(source.media_version)
+    heights = [height for height in LADDER if str(height) in source.inventory]
+    if not heights or root.is_symlink():
+        raise ValueError("Invalid HLS source")
+    for height in heights:
+        variant = root / str(height)
+        target = folder / str(height)
+        target.mkdir()
+        count = source.inventory[str(height)]
+        for name in ["index.m3u8", "init.mp4", *(f"{index}.m4s" for index in range(count))]:
+            path = variant / name
+            if path.resolve() != path or not path.is_file():
+                raise ValueError("Unsafe HLS object")
+            os.link(path, target / name)
+    return heights
+
+
+def encode_variants(field, folder, heights, plan):
+    """Encode only when there is no certified ladder for this source."""
+    command = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", field.path]
+    for height in heights:
+        (folder / str(height)).mkdir()
+        command.extend(variant_args(plan, height, LADDER[height]))
+    subprocess.run(
+        command, cwd=folder, check=True, capture_output=True, timeout=settings.VIDEO_TRANSCODE_TIMEOUT_SECONDS
+    )
+
+
+def package_files(asset, folder, source):
+    """Probe the selected streams, reuse or encode the ladder and construct a fresh master."""
     field = asset.video_file
     safe_name(field.storage, field.name)
     metadata = ffmpeg.probe(field.path)
@@ -192,13 +222,10 @@ def package_files(asset, folder):
         raise ValueError("Source duration changed")
     if not heights:
         return {}
-    command = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", field.path]
-    for height in heights:
-        (folder / str(height)).mkdir()
-        command.extend(variant_args(plan, height, LADDER[height]))
-    subprocess.run(
-        command, cwd=folder, check=True, capture_output=True, timeout=settings.VIDEO_TRANSCODE_TIMEOUT_SECONDS
-    )
+    if source:
+        heights = link_variants(source, folder)
+    else:
+        encode_variants(field, folder, heights, plan)
     inventory = {}
     master = ["#EXTM3U", "#EXT-X-VERSION:7", "#EXT-X-INDEPENDENT-SEGMENTS"]
     group = ""
@@ -248,6 +275,7 @@ def settle(job, folder, inventory):
             target.rename(folder / "orphan")
             shutil.rmtree(folder / "orphan")
         os.replace(folder, target)
+        HlsPackage.objects.filter(asset=current, reuse_for_version=job.media_version).update(reuse_for_version=None)
         locked.inventory = inventory
         locked.status = Status.READY
     locked.save()
@@ -267,6 +295,7 @@ def build_package(video_asset_id, media_version):
         job.save()
     lease = HlsPackage.objects.filter(pk=job.pk, status=Status.PROCESSING, updated_at=job.updated_at)
     try:
+        source = HlsPackage.objects.filter(asset_id=video_asset_id, reuse_for_version=media_version).first()
         asset = current_assets().filter(pk=video_asset_id, media_version=media_version).first()
         if not asset:
             retire(lease)
@@ -280,7 +309,7 @@ def build_package(video_asset_id, media_version):
             connection.close()
         with tempfile.TemporaryDirectory(dir=root) as work:
             folder = Path(work)
-            inventory = package_files(asset, folder)
+            inventory = package_files(asset, folder, source)
             settle(job, folder, inventory)
     except Exception:
         fail_jobs(lease)

@@ -23,4 +23,6 @@ Publication and replacement queue the current certified source. A first play can
 
 A failed version waits 1, 2, 4 and 8 minutes before successive retries. After five failures the worker logs an `asp_api` error. Investigate the recording and encoder, then replace faulty media or reset the failed row’s attempts and failure time after correcting the cause. The MP4 stays available.
 
+Caption-only edits pin the previous READY ladder while the new version waits for admission or retries. The worker probes the unchanged source, hard-links the immutable video objects on the shared filesystem, and rebuilds the master and subtitle track under the normal lease. The media volume must support hard links. Link failures follow normal retry and alert handling without starting another encode.
+
 The hourly `prune_hls` task runs even with adaptive playback disabled. Replacement, detachment, decertification, archive and deletion retire the old version. A seven-hour grace period exceeds the six-hour grant cap. Cleanup removes only retired trees and abandoned temporary work directories. Keep the worker and beat deployments on the same media volume.

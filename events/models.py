@@ -587,6 +587,7 @@ class HlsPackage(models.Model):
 
     asset = models.ForeignKey(VideoAsset, on_delete=models.SET_NULL, null=True)
     retired_asset_id = models.PositiveBigIntegerField(null=True)
+    reuse_for_version = models.PositiveIntegerField(null=True)
     retired_at = models.DateTimeField(null=True, db_index=True)
     attempts = models.PositiveIntegerField(default=0)
     last_failed_at = models.DateTimeField(null=True)

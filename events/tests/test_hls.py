@@ -243,3 +243,39 @@ def test_no_package_to_retire(package):
     change_asset(asset.pk, captions_file="new.vtt")
     prune_hls()
     assert not HlsPackage.objects.exists()
+
+
+@needs_ffmpeg
+def test_caption_reuses_ladder(package, tmp_path):
+    """Even successive edits delayed beyond cleanup grace share the same video bytes."""
+    _, asset = package
+    encode_mobile_mp4(asset.video_file.path, "960x540")
+    asset = change_asset(asset.pk, duration=2)
+    enqueue(asset.pk, asset.media_version)
+    generate_hls(asset.pk, asset.media_version)
+    root = tmp_path / "hls" / str(asset.pk)
+    first = root / str(asset.media_version)
+    (tmp_path / "cue.vtt").write_text("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nNew cue\n", encoding="utf-8")
+    asset = change_asset(asset.pk, captions_file="superseded.vtt")
+    asset = change_asset(asset.pk, captions_file="cue.vtt")
+    HlsPackage.objects.update(retired_at=timezone.now() - timedelta(days=1))
+    prune_hls()
+    with patch("events.services.hls.encode_variants", side_effect=AssertionError("unexpected encode")):
+        for caption in (True, False):
+            if not caption:
+                asset = change_asset(asset.pk, captions_file=None)
+            enqueue(asset.pk, asset.media_version)
+            generate_hls(asset.pk, asset.media_version)
+            tree = root / str(asset.media_version)
+            assert ("SUBTITLES" in (tree / "master.m3u8").read_text(encoding="utf-8")) == caption
+            assert (tree / "sub").exists() == caption
+            if caption:
+                assert b"New cue" in (tree / "sub/fileSequence0.vtt").read_bytes()
+            for height in ("360", "540"):
+                for name in ("index.m3u8", "init.mp4", "0.m4s"):
+                    assert (tree / height / name).samefile(first / height / name)
+    prune_hls()
+    assert not first.exists() and (tree / "360/0.m4s").is_file()
+    assert HlsPackage.objects.get(status=Status.READY).inventory == {"360": 1, "540": 1}
+    replacement = change_asset(asset.pk, video_file="other.mp4", captions_file="cue.vtt", playable_on_mobile=True)
+    assert not HlsPackage.objects.filter(asset=asset, reuse_for_version=replacement.media_version).exists()

@@ -81,6 +81,7 @@ erDiagram
     HlsPackage {
         bigint asset_id FK
         bigint retired_asset_id
+        int reuse_for_version
         datetime retired_at
         int attempts
         datetime last_failed_at
