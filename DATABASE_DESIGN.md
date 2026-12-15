@@ -295,8 +295,8 @@ erDiagram
     MobileAppConfig {
         bigint id PK
         string platform UK
-        string min_supported_version
-        string latest_version
+        string min_supported_version "default 0.0.0"
+        string latest_version "default 0.0.0"
         json flags
         json flag_min_versions
         json download_policy

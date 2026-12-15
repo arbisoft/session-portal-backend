@@ -210,7 +210,6 @@ location ^~ /_protected/{{ location }}/ {
     sendfile on;
     gzip off;
     max_ranges 1;
-    types { video/mp4 mp4; text/vtt vtt; image/webp webp; image/jpeg jpg jpeg; }
     etag on;
     include security_headers.conf;
     add_header Cache-Control "private, no-store" always;
@@ -222,7 +221,7 @@ location ^~ /_protected/{{ location }}/ {
 {% endfor %}
 location /_protected/ { return 404; }
 {% if not asp_review and not asp_phase_2b %}
-location ~ ^/media/captions/(?<cue>[-A-Za-z0-9_]+[.](vtt|srt))$ {
+location ~ ^/media/captions/(?<cue>[-A-Za-z0-9_]+[.](vtt|srt)|[0-9]+/([0-9a-f]+/)?en[.]vtt)$ {
     include vpn.conf;
     limit_except GET { deny all; }
     alias {{ ASPB_HOST_MEDIA_ROOT }}/captions/$cue;
@@ -307,16 +306,16 @@ location = /.well-known/{{ name }} {
 ## Rollout checks
 
 1. Inventory historical caption and thumbnail names before tightening the bridge. Ensure every active web build supports the public origin and root-relative paths. Deploy the Phase 1 web reader first. Test a fully loaded pre-cutover tab after seven days, including login in another tab. Hold cutover if build inventory or retirement cannot be verified.
-2. Freeze event writes, drain old writers and run migrations. Reconcile the verified, access-controlled user history using `python manage.py seed_google_identities verified.csv`. Run the Google binding gate below before staff cutover. Verify each event has one matching canonical claim, then unfreeze. Set up reviewer group membership and future profile deadlines only in the synthetic environment.
+2. Freeze event writes, drain old writers and run migrations. Reconcile the verified, access-controlled user history using `python manage.py seed_google_identities verified.csv`. Run the [Google binding gate](#google-binding-gate) before staff cutover. Verify each event has one matching canonical claim, then unfreeze. Set up reviewer group membership and future profile deadlines only in the synthetic environment.
 3. Run `python manage.py audit_media --dry-run` against a migrated snapshot. On release run `python manage.py audit_media`, check every failure and schedule `python manage.py backfill_normalise --batch 3 --sleep 120` off hours. Verify codec and disk inventory before alpha.
 4. Start with Django mode and VPN-only thumbnail and caption aliases. Test old and Phase 1 web builds against both nginx and direct server upstream. Check login, cards, search, posters, actual VTT cue rendering, HEAD, seek, If-Range and If-Match. Enable acceleration and remove only the raw video alias after both upstream paths pass. The client must never see a loopback or doubled origin.
-5. Enable protected poster and caption URLs only after M2 variants and VTT conversions exist. Repeat the matrix before removing the bridge. Roll back to Django serving with the last compatible web build and keep removed aliases closed.
+5. Follow the [caption cutover](playback.md#caption-cutover). Enable protected poster and caption URLs together after the poster variants and VTT conversions exist. Repeat the matrix before removing the bridge. Roll back to Django serving with the last compatible web build and keep removed aliases closed.
 6. Before public review verify the rendered config with nginx -t, method-by-method outside-VPN positive and negative requests, traversal, credentials, HSTS, log sentinel leakage including search, Referer, failures and internal redirects, synthetic-only visibility, rotation and session caps. Require a security review and repeat after rollout or rollback. Review rollback stays isolated. Universal Links association files remain disabled in mode A.
 
 ## Engagement workers
 
-Apply migrations before enabling the push worker. Run one beat scheduler and keep both the default and push queues
-consumed. The push queue handles publication, repair, alerts and best-effort background revocation. Monitor the
+Apply migrations before enabling the push worker. Run one beat scheduler and keep the default, media and push queues
+consumed. The push queue handles publication, repair and alerts. Best-effort background revocation runs only in production. Monitor the
 oldest due delivery, repeated lease expiry, permanent provider failures and queue backlog. A worker crash after
 provider acceptance can repeat an OS alert. The inbox item ID and provider collapse key remain stable.
 

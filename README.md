@@ -242,14 +242,14 @@ Run the proxy integration test with nginx on PATH. It launches a temporary loopb
 
 ### Redis and Celery
 
-Run workers for ordinary and media tasks. Admin and multipart uploads return while processing is queued. For the separate production queues and scheduler, see [the mobile cutover guide](docs/mobile/infra-changes.md).
+Run workers for the default, media and push queues. Admin and multipart uploads return while processing is queued. For the separate production queues and scheduler, see [the mobile cutover guide](docs/mobile/infra-changes.md).
 
 Start Redis and a Celery worker:
 
 ```bash
 $ brew install redis
 $ brew services start redis
-$ celery -A arbisoft_sessions_portal worker -Q celery,media -l info
+$ celery -A arbisoft_sessions_portal worker -Q celery,media,push -l info
 ```
 
 Resumable uploads also need Celery beat, which runs the hourly `cleanup_upload_sessions` task (`CELERY_BEAT_SCHEDULE`). In a second terminal:
@@ -304,7 +304,7 @@ Create `.env` and `local.py` as described above, with `DB_HOST=db`. They are not
 
 ### Build and Start Docker Containers
 
-This command will rebuild and start all the services using the configuration defined in docker-compose.yml: `db` (PostgreSQL 16), `redis`, `celery`, `media`, `celery-beat`, and `django`. The `django` container runs `python manage.py migrate` through `entrypoint.sh` before starting the server.
+This command will rebuild and start all the services using the configuration defined in docker-compose.yml: `db` (PostgreSQL 16), `redis`, `celery`, `media`, `push`, `celery-beat`, and `django`. The `django` container runs `python manage.py migrate` through `entrypoint.sh` before starting the server.
 
 ```bash
 export GID=$(id -g)
@@ -383,9 +383,7 @@ $ python manage.py rename_media_files [ASSET_ID ...] [--dry-run]
 
 ## More documentation
 
-- [Playback rollout](docs/mobile/playback.md) covers progress approval, protected media, HLS retries and cleanup.
-- [Workspace offboarding](docs/mobile/directory.md) covers population limits, uncertain deletions and freshness alerts.
-
+- [Mobile backend operations](docs/mobile/README.md) covers release policy, infrastructure, downloads, playback, engagement and Workspace offboarding.
 - `CLAUDE.md`: commands, architecture, and the traps that are easy to hit.
 - `.claude/rules/`: coding standards, testing rules, security rules, and the branching and pull request workflow. `.claude/rules/README.md` indexes them.
 - `DATABASE_DESIGN.md`: entity-relationship diagram of the schema.

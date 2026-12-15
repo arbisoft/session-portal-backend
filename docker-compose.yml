@@ -84,6 +84,11 @@ services:
     container_name: asp-media
     command: nice -n 10 ionice -c3 celery -A arbisoft_sessions_portal worker -Q media --concurrency=1 -l info
 
+  push:
+    <<: *worker
+    container_name: asp-push
+    command: celery -A arbisoft_sessions_portal worker -Q push -l info
+
   celery-beat:
     container_name: celery-beat
     restart: always
