@@ -4,6 +4,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 import pytest
+from jsonschema import Draft4Validator
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
@@ -80,7 +81,9 @@ def test_grant_and_marker(catalog, settings):
     accelerated = anonymous.get(url, HTTP_X_ACCEL_CAPABLE="1")
     assert accelerated["X-Accel-Redirect"] == "/_protected/media_cors/videos/" + asset.video_file.name
     assert accelerated.content == b""
-    preflight = anonymous.options(OBJECT + "stream/")
+    preflight = anonymous.options(
+        OBJECT + "stream/", HTTP_ORIGIN="https://receiver.example", HTTP_ACCESS_CONTROL_REQUEST_METHOD="GET"
+    )
     assert preflight.status_code == 204 and preflight["Access-Control-Allow-Origin"] == "*"
     assert "Access-Control-Allow-Credentials" not in preflight
     DeviceSession.objects.update(revoked_at=timezone.now())
@@ -261,3 +264,40 @@ def test_migration_historical_claims():
         assert claim.objects.get(pk="existing").kind == "canonical"
         assert historical.objects.get(pk=42).slug not in ("results", "results-42")
         assert historical.objects.filter(publication_suppressed=True).count() == 5
+
+
+def test_web_staff_can_inspect_draft_without_media(catalog, staff_client):
+    """Draft visibility is metadata-only and never extends to a mobile session."""
+    client, asset = catalog
+    event = asset.event
+    event.status = Event.EventStatus.DRAFT
+    event.save()
+    assert client.get(OBJECT).status_code == 404
+    detail = staff_client.get(OBJECT)
+    assert detail.status_code == 200 and detail.data["event"]["status"] == "DRAFT"
+    assert not detail.data["video_file"] and not detail.data["event"]["video_file"]
+    assert staff_client.get(OBJECT + "playback/").status_code == 404
+    assert staff_client.get(OBJECT + "stream/").status_code == 404
+
+
+def test_catalog_response_contract(catalog):
+    """Validate live JSON and pagination parameters against the published OpenAPI components."""
+    client, _ = catalog
+    change_asset(VideoAssetFactory(event=EventFactory(), video_file="more.mp4").pk, playable_on_mobile=True)
+    schema = APIClient().get("/api/schema/", {"format": "json"}).json()
+    paths = schema["paths"]
+    params = paths[BASE + "all/"]["get"]["parameters"]
+    assert {"page", "page_size", "search", "modified_after", "tag", "playlist"} <= {p["name"] for p in params}
+
+    # OpenAPI 3.0 represents optional nulls with a keyword absent from JSON Schema draft 4.
+    for component in schema["components"]["schemas"].values():
+        for field in component.get("properties", {}).values():
+            if field.get("nullable") and "type" in field:
+                field["type"] = [field["type"], "null"]
+
+    for route in ("all/", "videoasset/{event_slug}/", "recommendations/{event_slug}/"):
+        operation = paths[BASE + route]["get"]
+        response = client.get(BASE + route.format(event_slug="talk"), {"page_size": 1})
+        assert response.status_code == 200
+        expected = operation["responses"]["200"]["content"]["application/json"]["schema"]
+        Draft4Validator({**expected, "components": schema["components"]}).validate(response.json())

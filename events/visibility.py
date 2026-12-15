@@ -46,7 +46,11 @@ def resolve_event_by_slug(slug, user, *, client, processing=False):
     allowed = scoped_events if processing else visible_events_for
     queryset = allowed(user, client=client)
     if processing:
-        queryset = cards(queryset, client)
+        if client == "web" and user.is_active and user.is_staff and not settings.REVIEW_ENVIRONMENT:
+            queryset = queryset | Event.objects.filter(status=Event.EventStatus.DRAFT, review_only=False)
+        # Drafts have metadata only, even when an uploaded asset is READY.
+        videos = playable_assets(client).filter(event__status=Event.EventStatus.PUBLISHED)
+        queryset = queryset.with_card_data(videos=Prefetch("videos", queryset=videos))
     event = queryset.filter(pk=claim.event_id).first()
     if not event:
         raise MobileError("not_found", 404)

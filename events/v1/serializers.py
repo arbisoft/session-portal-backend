@@ -90,10 +90,10 @@ class EventSerializer(serializers.ModelSerializer):
 
     tags_detail = serializers.SerializerMethodField()
     playlists_detail = serializers.SerializerMethodField()
-    video_id = serializers.IntegerField(source="playable_video.pk", default=None)
-    media_version = serializers.IntegerField(source="playable_video.media_version", default=None)
-    file_size = serializers.IntegerField(source="playable_video.file_size", default=None)
-    view_count = serializers.IntegerField(source="playable_video.view_count", default=None)
+    video_id = serializers.IntegerField(source="playable_video.pk", default=None, allow_null=True)
+    media_version = serializers.IntegerField(source="playable_video.media_version", default=None, allow_null=True)
+    file_size = serializers.IntegerField(source="playable_video.file_size", default=None, allow_null=True)
+    view_count = serializers.IntegerField(source="playable_video.view_count", default=None, allow_null=True)
     video_status = serializers.CharField(source="playable_video.status", default="PROCESSING")
     modified = serializers.SerializerMethodField()
     has_captions = serializers.SerializerMethodField()
@@ -371,7 +371,7 @@ class EventCreateSerializer(serializers.ModelSerializer):
         except OSError:
             logger.exception("event_thumbnail_store_failed asset=%s", video_asset.pk)
             return
-        VideoAsset.objects.filter(pk=video_asset.pk).update(thumbnail=video_asset.thumbnail.name)
+        change_asset(video_asset.pk, thumbnail=video_asset.thumbnail.name)
 
     def to_representation(self, instance):
         """Serialize a freshly loaded event so presenters, tags and videos cost no per-row queries"""

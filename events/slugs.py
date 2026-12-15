@@ -30,7 +30,8 @@ def claim_event_slug(title, existing_pk=None):
             with transaction.atomic():
                 return EventSlugAlias.objects.create(slug=candidate, kind="canonical")
         except IntegrityError as exc:
-            if getattr(exc.__cause__, "pgcode", None) != "23505":
+            cause = exc.__cause__
+            if getattr(cause, "sqlstate", getattr(cause, "pgcode", None)) != "23505":
                 raise
     logging.getLogger("asp_api").error("Event slug allocation exhausted")
     raise MobileError("maintenance", 503, retry_after=60)

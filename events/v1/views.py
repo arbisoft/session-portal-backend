@@ -18,6 +18,7 @@ from rest_framework.views import APIView
 from django.db import transaction
 
 from events.models import Event, Playlist, Tag, VideoAsset, ViewReceipt
+from events.services.eligibility import increment_view_count
 from events.v1.filters import EventFilter, PlaylistFilter, TagFilter
 from events.v1.pagination import CustomPageNumberPagination
 from events.v1.playback import MediaView
@@ -150,14 +151,14 @@ class VideoAssetIncrementViewCountView(APIView):
                 if receipt.event_id != asset.event_id:
                     raise MobileError("idempotency_conflict", 409)
                 return Response({"view_count": receipt.view_count})
-        locked = VideoAsset.objects.select_for_update().get(pk=asset.pk)
-        locked.view_count += 1
-        VideoAsset.objects.filter(pk=asset.pk).update(view_count=locked.view_count)
+        count = increment_view_count(asset)
+        if count is None:
+            raise MobileError("not_found", 404)
         if operation:
             ViewReceipt.objects.create(
-                user=request.user, operation_id=operation, event_id=asset.event_id, view_count=locked.view_count
+                user=request.user, operation_id=operation, event_id=asset.event_id, view_count=count
             )
-        return Response({"view_count": locked.view_count})
+        return Response({"view_count": count})
 
 
 class TagListView(SharedRead, ListCreateAPIView):

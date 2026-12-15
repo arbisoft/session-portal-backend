@@ -52,7 +52,7 @@ def change_asset(pk, *, expected=None, **changes):
         return None
     ids = {original["event_id"], changes.get("event_id")} - {None}
     events = list(Event.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
-    asset = VideoAsset.objects.select_for_update().filter(pk=pk, **original, **(expected or {})).first()
+    asset = VideoAsset.objects.select_for_update().filter(pk=pk, **original).filter(**(expected or {})).first()
     if not asset:
         return None
     moved = "event_id" in changes and changes["event_id"] != asset.event_id
@@ -65,7 +65,7 @@ def change_asset(pk, *, expected=None, **changes):
         revoke_licenses(timezone.now(), "media_changed", video_asset_id=pk)
     elif changes.get("playable_on_mobile") is False or changes.get("status", "READY") != "READY":
         revoke_licenses(timezone.now(), "not_supported", video_asset_id=pk)
-    if moved or "video_file" in changes or "captions_file" in changes:
+    if (moved and changes["event_id"] is not None) or "video_file" in changes or "captions_file" in changes:
         asset.media_version += 1
     if "video_file" in changes and "playable_on_mobile" not in changes:
         asset.playable_on_mobile = False
@@ -140,3 +140,23 @@ def save_asset(asset, args, kwargs):
         except TranscodeError:
             pass
         asset.refresh_from_db()
+
+
+def increment_view_count(asset):
+    """Recheck both epochs after waiting for the operation lock, before recording a view."""
+    locked = (
+        VideoAsset.objects.select_for_update(of=("self",))
+        .filter(
+            pk=asset.pk,
+            event_id=asset.event_id,
+            event__visibility_version=asset.event.visibility_version,
+            media_version=asset.media_version,
+            association_id=asset.association_id,
+        )
+        .first()
+    )
+    if locked is None:
+        return None
+    locked.view_count += 1
+    VideoAsset.objects.filter(pk=asset.pk).update(view_count=locked.view_count)
+    return locked.view_count
