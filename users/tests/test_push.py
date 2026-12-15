@@ -2,6 +2,8 @@
 import base64
 import json
 from datetime import UTC, datetime, time, timedelta
+from threading import Barrier
+from time import monotonic
 from types import SimpleNamespace
 
 import httpx
@@ -33,6 +35,7 @@ from users.models import (
     NotificationPreference,
     PushDelivery,
     PushTokenOwnership,
+    UserDevice,
     UserProfile,
 )
 from users.push import delivery, preview, providers, publication, revoke
@@ -55,6 +58,10 @@ class FakeProvider:
         """Return a deterministic provider outcome."""
         self.messages.append(message)
         return self.outcome, ""
+
+    def send_fcm(self, messages):
+        """Capture each FCM message in request order."""
+        return [self.send(message) for message in messages]
 
     def drain(self):
         """Process all currently due work."""
@@ -160,13 +167,13 @@ def test_rollback_repair_review(settings):
 
 def test_claim_crash_and_stale_result(registered, isolated):
     """Provider acceptance followed by a crash can duplicate transport but never the inbox."""
-    claim = delivery.claim_due()
-    message = delivery.prepare(claim)
+    outgoing = delivery.run_locked(delivery.claim_due(), delivery.prepare_batch)
+    message = outgoing[0][1]
     isolated.send(message)
-    assert delivery.claim_due() is None
+    assert not delivery.claim_due()
     PushDelivery.objects.update(lease_until=timezone.now())
     isolated.drain()
-    delivery.settle(claim, message, ("invalid_token", "old"))
+    delivery.settle_batch(outgoing, [("invalid_token", "old")])
     assert len(isolated.messages) == 2
     assert isolated.messages[0].data == isolated.messages[1].data
     assert registered.device.push_token and PushDelivery.objects.get().state == "accepted"
@@ -174,10 +181,9 @@ def test_claim_crash_and_stale_result(registered, isolated):
 
 def test_rotation_during_send(registered):
     """A stale invalid-token response cannot prune the rotated address."""
-    claim = delivery.claim_due()
-    message = delivery.prepare(claim)
+    outgoing = delivery.run_locked(delivery.claim_due(), delivery.prepare_batch)
     registered.put(registered.intent("rotated"))
-    delivery.settle(claim, message, ("invalid_token", "old"))
+    delivery.settle_batch(outgoing, [("invalid_token", "old")])
     assert registered.device.push_token == "rotated" and PushDelivery.objects.get().state == "pending"
     PushDelivery.objects.update(next_attempt_at=timezone.now())
     fake = FakeProvider("invalid_token")
@@ -342,9 +348,8 @@ def test_quiet_dst():
 
 def test_quarantine_until_new_destination(registered, isolated):
     """A bad device token or environment error must not destroy a device's push token."""
-    claim = delivery.claim_due()
-    message = delivery.prepare(claim)
-    delivery.settle(claim, message, ("failed", "apns_quarantined"))
+    outgoing = delivery.run_locked(delivery.claim_due(), delivery.prepare_batch)
+    delivery.settle_batch(outgoing, [("failed", "apns_quarantined")])
     assert registered.device.push_token == "shared" and registered.device.push_quarantined
     registered.put(registered.intent(local_unread=4))
     publish()
@@ -491,14 +496,15 @@ def test_personal_push_ignores_categories(mobile, isolated):
 
 
 @pytest.mark.parametrize(
-    "start,end,release",
+    "scenario",
     [
         (datetime(2026, 3, 8, 6, 10, tzinfo=UTC), time(2, 30), datetime(2026, 3, 8, 7, tzinfo=UTC)),
         (datetime(2026, 11, 1, 5, 45, tzinfo=UTC), time(1, 30), datetime(2026, 11, 1, 6, 30, tzinfo=UTC)),
     ],
 )
-def test_held_delivery_dst(registered, isolated, monkeypatch, start, end, release):
+def test_held_delivery_dst(registered, isolated, monkeypatch, scenario):
     """Recheck a due row across a skipped end and the second occurrence of an ambiguous end."""
+    start, end, release = scenario
     registered.put(registered.intent(timezone="America/New_York"))
     DeviceSession.objects.update(refresh_expires_at=release + timedelta(days=1))
     NotificationPreference.objects.create(user=registered.family.user, quiet_start=time(22), quiet_end=end)
@@ -526,8 +532,13 @@ def test_unexpected_claim_failure(registered, isolated, monkeypatch, step):
     original = getattr(target, step)
 
     def fail_once(*args):
-        monkeypatch.setattr(target, step, original)
-        raise ValueError("sensitive")
+        if step == "send":
+            match = args[0].data["notification_id"] == str(first.notification_id)
+        else:
+            match = args[0].pk == first.pk
+        if match:
+            raise ValueError("sensitive")
+        return original(*args)
 
     monkeypatch.setattr(target, step, fail_once)
     isolated.drain()
@@ -554,11 +565,13 @@ def test_topic_recovery_without_registration(mobile, settings, monkeypatch):
     publish()
     fan_out()
     settings.APNS_TOPIC = "wrong"
+    barrier = Barrier(2)
     provider = providers.DirectProvider()
     monkeypatch.setattr(provider, "authorize", lambda: "test")
 
     def receive(request):
         if request.headers["apns-topic"] == "wrong":
+            barrier.wait(timeout=10)
             return httpx.Response(400, json={"reason": "DeviceTokenNotForTopic"})
         return httpx.Response(200)
 
@@ -566,9 +579,107 @@ def test_topic_recovery_without_registration(mobile, settings, monkeypatch):
     with httpx.Client(transport=httpx.MockTransport(receive)) as client:
         provider.client = client
         delivery.send_due(provider)
-        assert PushDelivery.objects.filter(state="failed", last_error="apns_configuration").exists()
+        assert PushDelivery.objects.filter(state="failed", last_error="apns_configuration").count() == 2
         assert all(phone.device.push_token and not phone.device.push_quarantined for phone in phones)
         settings.APNS_TOPIC = "correct"
         PushDelivery.objects.update(next_attempt_at=timezone.now())
         delivery.send_due(provider)
     assert PushDelivery.objects.filter(state="accepted").count() == 2
+
+
+def seed_devices(user, count):
+    """Build distinct installations with live families without thousands of unrelated login requests."""
+    now = timezone.now()
+    devices = [
+        UserDevice(
+            device_id=uid(), platform="android", push_provider="fcm", push_token=f"test-{index}",
+            notifications_enabled=True, timezone="UTC",
+        )
+        for index in range(count)
+    ]
+    UserDevice.objects.bulk_create(devices)
+    families = [
+        DeviceSession(device=device, user=user, last_attested_at=now, refresh_expires_at=now + timedelta(days=1))
+        for device in devices
+    ]
+    DeviceSession.objects.bulk_create(families)
+    for family in families:
+        family.device.active_session = family
+    UserDevice.objects.bulk_update(devices, ["active_session"])
+
+
+def test_thousand_device_tick(monkeypatch):
+    """One tick must deliver a normal publication well before the fifteen-minute alarm."""
+    seed_devices(UserFactory(), 1001)
+    publish()
+    fan_out()
+    batches = []
+
+    def send(messages, app):
+        assert app == "fake"
+        batches.append([message.token for message in messages])
+        return SimpleNamespace(responses=[SimpleNamespace(exception=None) for _ in messages])
+
+    monkeypatch.setattr(providers, "firebase_app", lambda: "fake")
+    monkeypatch.setattr(messaging, "send_each", send)
+    provider = providers.DirectProvider()
+    started = monotonic()
+    delivery.send_due(provider)
+    elapsed = monotonic() - started
+    provider.client.close()
+    assert [len(batch) for batch in batches] == [500, 500, 1]
+    assert len({token for batch in batches for token in batch}) == 1001
+    assert PushDelivery.objects.filter(state="accepted", attempts=1, claim=None).count() == 1001
+    assert elapsed < 120
+
+
+def test_budget_stops_before_next_batch(registered, isolated, monkeypatch):
+    """Never start another provider batch once the tick budget has expired."""
+    publish()
+    fan_out()
+    monkeypatch.setattr(delivery, "APNS_CONCURRENCY", 1)
+    monkeypatch.setattr(delivery, "monotonic", lambda: len(isolated.messages) * 46)
+    isolated.drain()
+    assert len(isolated.messages) == 1 and PushDelivery.objects.filter(state="pending", attempts=0).count() == 1
+    isolated.drain()
+    assert len(isolated.messages) == 2 and registered.device.push_token == "shared"
+
+
+def test_fcm_mixed_results(monkeypatch):
+    """A partial SDK batch must settle against the matching registration, even after the first failure."""
+    seed_devices(UserFactory(), 4)
+    publish()
+    fan_out()
+    outcomes = [
+        exceptions.InvalidArgumentError("bad"), None, exceptions.UnavailableError("busy"),
+        messaging.UnregisteredError("gone"),
+    ]
+    tokens = []
+
+    def send(messages, app):
+        assert app == "fake"
+        tokens.extend(message.token for message in messages)
+        return SimpleNamespace(responses=[SimpleNamespace(exception=error) for error in outcomes])
+
+    monkeypatch.setattr(providers, "firebase_app", lambda: "fake")
+    monkeypatch.setattr(messaging, "send_each", send)
+    provider = providers.DirectProvider()
+    delivery.send_due(provider)
+    provider.client.close()
+    rows = {row.token_hash: row for row in PushDelivery.objects.select_related("device")}
+    assert [rows[digest(token)].state for token in tokens] == ["failed", "accepted", "pending", "invalid_token"]
+    assert rows[digest(tokens[-1])].device.push_token is None
+
+
+def test_config_failure_stops_tick(monkeypatch, isolated):
+    """Suppress invalidation in a suspect batch and leave unclaimed work for the next run."""
+    seed_devices(UserFactory(), 3)
+    publish()
+    fan_out()
+    monkeypatch.setattr(delivery, "FCM_BATCH", 2)
+    results = [("invalid_token", "unregistered"), ("failed", "fcm_configuration")]
+    monkeypatch.setattr(isolated, "send_fcm", lambda messages: results)
+    isolated.drain()
+    assert PushDelivery.objects.filter(state="failed", last_error="fcm_configuration").count() == 2
+    assert PushDelivery.objects.filter(state="pending", attempts=0).count() == 1
+    assert UserDevice.objects.filter(push_token__isnull=False, push_quarantined=False).count() == 3

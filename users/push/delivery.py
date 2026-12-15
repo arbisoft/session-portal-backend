@@ -3,27 +3,38 @@
 import logging
 import random
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import timedelta
+from time import monotonic
 
 from django.conf import settings
 from django.db import DatabaseError, transaction
-from django.db.models import Q
+from django.db.models import Exists, F, OuterRef, Q
 from django.utils import timezone
 
-from events.visibility import visible_events_for
+from events.visibility import playable_events, published_events
 from users.inbox import unread
-from users.models import REVIEWERS, DeviceSession, MobileAppConfig, PushDelivery, UserDevice
+from users.models import (
+    REVIEWERS,
+    DeviceSession,
+    MobileAppConfig,
+    NotificationPreference,
+    PushDelivery,
+    User,
+    UserDevice,
+)
 from users.push import providers
 from users.push.publication import enabled, matched_follows
 from users.push.quiet import quiet_end
 from users.sessions import clear_token, digest
-from users.subscriptions import preferences
 from users.tokens import family_error
 
 logger = logging.getLogger("asp_api")
 State = PushDelivery.State
 LIMIT = 5
+FCM_BATCH = 500
+APNS_CONCURRENCY = 16
 
 
 def finish(row, state, error=""):
@@ -36,58 +47,75 @@ def finish(row, state, error=""):
         logger.error("Push failure delivery=%s category=%s", row.pk, error)
 
 
-def claim_due():
-    """Claim one item at a time to keep provider time outside every transaction."""
+@transaction.atomic
+def claim_due() -> list[PushDelivery]:
+    """Lease the oldest provider's next batch. Each lease is identified by (row ID, batch UUID)."""
     now = timezone.now()
     due = Q(state=State.PENDING, deliver_after__lte=now, next_attempt_at__lte=now)
     due |= Q(state=State.FAILED, last_error__in=providers.CONFIGURATION, next_attempt_at__lte=now, attempts__lt=LIMIT)
     abandoned = Q(state=State.SENDING, lease_until__lte=now)
-    with transaction.atomic():
-        row = (
-            PushDelivery.objects.select_for_update(skip_locked=True)
-            .filter(due | abandoned)
-            .order_by("next_attempt_at", "pk")
-            .first()
-        )
-        if not row:
-            return None
+    queue = PushDelivery.objects.select_for_update(skip_locked=True).filter(due | abandoned).order_by(
+        "next_attempt_at", "pk"
+    )
+    first = queue.first()
+    if not first:
+        return []
+    size = FCM_BATCH if first.provider == "fcm" else APNS_CONCURRENCY
+    batch = list(queue.filter(provider=first.provider)[:size])
+    lease = uuid.uuid4()
+    for row in batch:
         if row.attempts >= LIMIT:
             finish(row, State.FAILED, "attempt_limit")
-            return row
-        row.claim = uuid.uuid4()
-        row.state = State.SENDING
-        row.sending_started_at = now
-        row.lease_until = now + timedelta(minutes=5)
-        row.attempts += 1
-        row.save()
-        return row
-
-
-def locked_claim(claim):
-    """Reacquire installation and family before the lease to match registration lock order."""
-    device = UserDevice.objects.select_for_update().filter(pk=claim.device_id).first()
-    family = DeviceSession.objects.select_for_update().filter(pk=claim.session_id).first()
-    row = (
-        PushDelivery.objects.select_for_update().filter(pk=claim.pk, state=State.SENDING, claim=claim.claim).first()
+        else:
+            row.claim = lease
+    PushDelivery.objects.filter(pk__in=[row.pk for row in batch if row.claim]).update(
+        claim=lease, state=State.SENDING, sending_started_at=now, lease_until=now + timedelta(minutes=5),
+        attempts=F("attempts") + 1,
     )
-    if not row or not family or not device:
-        return None
-    if (
-        row.device_id != device.pk
-        or row.session_id != family.pk
-        or row.user_id != family.user_id
-        or family.device_id != device.pk
-    ):
-        return None
-    family.device = device
-    row.session, row.device = family, device
-    return row
+    return batch
+
+
+def locked_claims(claims: list[PushDelivery]) -> list[PushDelivery]:
+    """Lock installations, then families, then matching leases in stable order before each phase."""
+    devices = UserDevice.objects.select_for_update().order_by("pk").in_bulk([row.device_id for row in claims])
+    families = (
+        DeviceSession.objects.select_for_update(of=("self",)).order_by("pk")
+        .select_related("user__notificationpreference")
+        .annotate(reviewer=Exists(User.objects.filter(pk=OuterRef("user_id"), groups__name=REVIEWERS)))
+        .in_bulk([row.session_id for row in claims])
+    )
+    visible = playable_events(published_events(), "mobile")
+    rows = (
+        PushDelivery.objects.select_for_update(of=("self",)).order_by("pk")
+        .filter(state=State.SENDING, claim=claims[0].claim)
+        .select_related("notification__dispatch")
+        .annotate(visible=Exists(visible.filter(pk=OuterRef("notification__event_id"))))
+        .in_bulk([row.pk for row in claims])
+    )
+    locked = []
+    for claim in claims:
+        row, family, device = rows.get(claim.pk), families.get(claim.session_id), devices.get(claim.device_id)
+        if not row or not family or not device or row.claim != claim.claim:
+            continue
+        if (row.device_id, row.session_id, row.user_id, family.device_id) != (
+            device.pk, family.pk, family.user_id, device.pk
+        ):
+            continue
+        family.device = device
+        row.session, row.device = family, device
+        locked.append(row)
+    return locked
+
+
+def preference_for(row: PushDelivery) -> NotificationPreference:
+    """Use the latest account preferences fetched with the locked family."""
+    return getattr(row.session.user, "notificationpreference", None) or NotificationPreference()
 
 
 def allowed(row, prefs, now):
     """Re-evaluate every account, content, subscription and OS permission barrier."""
     family, device, notice = row.session, row.device, row.notification
-    if not enabled() or family_error(family, now) or family.user.groups.filter(name=REVIEWERS).exists():
+    if not enabled() or family_error(family, now) or family.reviewer:
         return False
     if (
         device.push_quarantined
@@ -96,10 +124,7 @@ def allowed(row, prefs, now):
         or device.push_provider not in ("apns", "fcm")
     ):
         return False
-    if (
-        notice.user_id != family.user_id
-        or not visible_events_for(family.user, client="mobile").filter(pk=notice.event_id).exists()
-    ):
+    if notice.user_id != family.user_id or not row.visible:
         return False
     if not notice.dispatch_id:
         return family.user.is_staff and notice.type == "new_session"
@@ -111,14 +136,10 @@ def allowed(row, prefs, now):
     )
 
 
-@transaction.atomic
-def prepare(claim):
-    """Retarget only within the claimed family, or release the lease if quiet hours moved."""
-    row = locked_claim(claim)
-    if not row:
-        return None
+def prepare(row: PushDelivery) -> providers.Message | None:
+    """Retarget only within the locked family, or release the lease if quiet hours moved."""
     now = timezone.now()
-    prefs = preferences(row.session.user)
+    prefs = preference_for(row)
     if not allowed(row, prefs, now):
         finish(row, State.SKIPPED)
         return None
@@ -128,9 +149,10 @@ def prepare(claim):
         row.attempts -= 1
         finish(row, State.PENDING)
         return None
-    row.token_generation, row.token_hash = device.token_generation, digest(device.push_token)
-    row.provider = device.push_provider
-    row.save(update_fields=["token_generation", "token_hash", "provider", "deliver_after"])
+    destination = device.token_generation, digest(device.push_token), device.push_provider
+    if (row.token_generation, row.token_hash, row.provider) != destination:
+        row.token_generation, row.token_hash, row.provider = destination
+        row.save(update_fields=["token_generation", "token_hash", "provider", "deliver_after"])
     badge = None
     if (
         prefs.show_previews
@@ -150,17 +172,13 @@ def retry(row, now, error):
     finish(row, State.PENDING, error)
 
 
-@transaction.atomic
-def settle(claim, message, result):
-    """Discard stale outcomes so a previous registration cannot prune its replacement."""
-    row = locked_claim(claim)
-    if not row:
-        return
+def settle(row: PushDelivery, message: providers.Message, result: tuple[str, str]) -> bool:
+    """Return True only for fenced acceptances that can share a single UPDATE."""
     device = row.device
     now = timezone.now()
     if family_error(row.session, now):
         finish(row, State.SKIPPED)
-        return
+        return False
     old = (row.provider, row.token_hash, row.token_generation, message.environment)
     current = (
         device.push_provider,
@@ -169,15 +187,15 @@ def settle(claim, message, result):
         device.apns_environment,
     )
     if old != current or device.push_token != message.token:
-        if allowed(row, preferences(row.session.user), now):
+        if allowed(row, preference_for(row), now):
             retry(row, now, "registration_changed")
         else:
             finish(row, State.SKIPPED)
-        return
+        return False
     outcome, error = result
     if outcome == providers.RETRY:
         retry(row, now, error)
-        return
+        return False
     if error in providers.CONFIGURATION:
         row.next_attempt_at = now + timedelta(minutes=1)
     if error == "apns_quarantined":
@@ -186,8 +204,9 @@ def settle(claim, message, result):
     if outcome == providers.INVALID:
         clear_token(device, now)
     if outcome == providers.ACCEPTED:
-        row.sent_at = now
+        return True
     finish(row, outcome, error)
+    return False
 
 
 @contextmanager
@@ -196,6 +215,8 @@ def isolate(claim: PushDelivery):
     try:
         yield
     except Exception:  # pylint: disable=broad-exception-caught
+        if transaction.get_connection().needs_rollback:
+            raise
         logger.exception("Unexpected push failure delivery=%s", claim.pk)
         try:
             with transaction.atomic():
@@ -206,27 +227,117 @@ def isolate(claim: PushDelivery):
             logger.exception("Unable to retire push lease delivery=%s", claim.pk)
 
 
-def send_due(provider=None, limit=100):
-    """Drain a bounded number of due claims; expired leases are eligible on the next sweep."""
+def run_locked(claims: list[PushDelivery], step) -> list:
+    """Retry a rolled-back batch one lease at a time to isolate database failures."""
+    try:
+        with transaction.atomic():
+            return step(locked_claims(claims))
+    except DatabaseError:
+        logger.exception("Push batch transaction failed")
+    results = []
+    for claim in claims:
+        with isolate(claim), transaction.atomic():
+            results.extend(step(locked_claims([claim])))
+    return results
+
+
+def prepare_batch(rows: list[PushDelivery]) -> list:
+    """Keep a failure in one envelope from blocking the other messages."""
+    outgoing = []
+    for row in rows:
+        with isolate(row):
+            message = prepare(row)
+            if message:
+                outgoing.append((row, message))
+    return outgoing
+
+
+def settle_batch(outgoing: list, results: list) -> None:
+    """Apply each response independently. Token clears acquire ownership locks one transaction at a time."""
+    responses = {row.pk: (message, result) for (row, message), result in zip(outgoing, results, strict=True)}
+
+    lease = outgoing[0][0].claim
+
+    def apply(rows):
+        accepted = []
+        for row in rows:
+            with isolate(row):
+                if settle(row, *responses[row.pk]):
+                    accepted.append(row.pk)
+        if accepted:
+            PushDelivery.objects.filter(pk__in=accepted, state=State.SENDING, claim=lease).update(
+                state=State.ACCEPTED, claim=None, lease_until=None, last_error="", sent_at=timezone.now()
+            )
+        return []
+
+    regular = []
+    for row, _ in outgoing:
+        if responses[row.pk][1][0] == providers.INVALID:
+            run_locked([row], apply)
+        else:
+            regular.append(row)
+    if regular:
+        run_locked(regular, apply)
+
+
+def transmit(provider: providers.Provider, outgoing: list) -> list:
+    """Share the HTTP/2 connection across bounded APNs sends. Only the main thread uses Django."""
+    messages = [message for _, message in outgoing]
+    unexpected = (providers.FAILED, "unexpected")
+    if messages[0].provider == "fcm":
+        try:
+            results = provider.send_fcm(messages)
+            if len(results) == len(messages):
+                return results
+            logger.error("Incomplete Firebase batch response")
+        except Exception:  # pylint: disable=broad-exception-caught
+            logger.exception("Unexpected Firebase batch failure")
+        return [unexpected] * len(messages)
+
+    def send_one(message):
+        try:
+            return provider.send(message)
+        except Exception:  # pylint: disable=broad-exception-caught
+            logger.exception("Unexpected APNs delivery failure")
+            return unexpected
+
+    with ThreadPoolExecutor(max_workers=APNS_CONCURRENCY) as pool:
+        return list(pool.map(send_one, messages))
+
+
+def dispatch_batch(provider: providers.Provider, outgoing: list) -> bool:
+    """Stop after any deployment error. Disregard destructive results from the affected batch."""
+    results = transmit(provider, outgoing)
+    failure = next((error for _, error in results if error in providers.CONFIGURATION), None)
+    if failure:
+        logger.error("Stopping push delivery after deployment failure category=%s", failure)
+        results = [
+            (providers.FAILED, failure) if outcome == providers.INVALID or error == "apns_quarantined"
+            else (outcome, error)
+            for outcome, error in results
+        ]
+    settle_batch(outgoing, results)
+    return not failure
+
+
+def send_due(provider=None, budget=45):
+    """Start batches until the queue empties or the tick budget expires. Always settle in-flight work."""
     if not enabled():
         return
-    now = timezone.now()
-    stale = now - timedelta(minutes=15)
+    deadline = monotonic() + budget
+    stale = timezone.now() - timedelta(minutes=15)
     if PushDelivery.objects.filter(
         Q(state=State.PENDING, deliver_after__lte=stale, next_attempt_at__lte=stale)
         | Q(state=State.SENDING, sending_started_at__lte=stale)
     ).exists():
         logger.error("Push backlog overdue by fifteen minutes")
-    for _ in range(limit):
-        claim = claim_due()
-        if claim is None:
-            break
-        if claim.claim:
-            with isolate(claim):
-                message = prepare(claim)
-                if message:
-                    result = (provider or providers.transport()).send(message)
-                    settle(claim, message, result)
-                    if result[1] in providers.CONFIGURATION:
-                        logger.error("Stopping push delivery after deployment failure category=%s", result[1])
-                        return
+    while monotonic() < deadline:
+        batch = claim_due()
+        if not batch:
+            return
+        claims = [row for row in batch if row.claim]
+        if not claims:
+            continue
+        outgoing = run_locked(claims, prepare_batch)
+        if outgoing and not dispatch_batch(provider or providers.transport(), outgoing):
+            return

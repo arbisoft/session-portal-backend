@@ -21,6 +21,11 @@ def scoped_events(user, *, client):
         deadline = reviewer_deadline(user)
         if client != "mobile" or not deadline or deadline <= timezone.now():
             return Event.objects.none()
+    return published_events()
+
+
+def published_events():
+    """Shared catalog predicate after the caller passes the account and environment checks."""
     return Event.objects.filter(status=Event.EventStatus.PUBLISHED, review_only=settings.REVIEW_ENVIRONMENT)
 
 
@@ -34,8 +39,13 @@ def playable_assets(client):
 
 def visible_events_for(user, *, client):
     """Apply the shared eligibility check before filtering and pagination."""
+    return playable_events(scoped_events(user, client=client), client)
+
+
+def playable_events(events, client: str):
+    """Apply the same asset requirements to scoped reads and staff push batches."""
     videos = playable_assets(client)
-    return scoped_events(user, client=client).filter(Exists(videos.filter(event=OuterRef("pk"))))
+    return events.filter(Exists(videos.filter(event=OuterRef("pk"))))
 
 
 def cards(queryset, client):

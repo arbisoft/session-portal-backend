@@ -6,6 +6,7 @@ import warnings
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from typing import Protocol
 
 import firebase_admin
@@ -46,8 +47,11 @@ class Message:
         return self.data["type"] == "revoke"
 
 
-class Provider(Protocol):  # pylint: disable=too-few-public-methods
+class Provider(Protocol):
     """Boundary for live transports and deterministic test doubles."""
+
+    def send_fcm(self, messages: list[Message]) -> list[tuple[str, str]]:
+        """Return one result per registration, preserving request order."""
 
     def send(self, message: Message) -> tuple[str, str]:
         """Return outcome and sanitized error category."""
@@ -120,15 +124,6 @@ def firebase_app():
     return firebase_admin.initialize_app(credential, {"httpTimeout": 10}, name="sessions-push")
 
 
-def send_fcm(message):
-    """Each independently fenced claim supplies one data-only message to send_each."""
-    try:
-        response = messaging.send_each([fcm_message(message)], app=firebase_app())
-        return fcm_outcome(response.responses[0].exception)
-    except exceptions.FirebaseError as exc:
-        return fcm_outcome(exc)
-
-
 def apns_payload(message):
     """APNs can render only the generic fallback, never a badge or staff text."""
     headers = {
@@ -172,6 +167,7 @@ class DirectProvider:
 
     def __init__(self):
         self.client = httpx.Client(http2=True, timeout=10, trust_env=False)
+        self.signing_lock = Lock()
         self.issued = 0
         self.bearer = None
 
@@ -190,20 +186,33 @@ class DirectProvider:
             self.issued = now
         return "bearer " + self.bearer
 
+    @staticmethod
+    def send_fcm(messages: list[Message]) -> list[tuple[str, str]]:
+        """FCM returns responses in the same order as the individual data-only messages."""
+        try:
+            batch = messaging.send_each([fcm_message(message) for message in messages], app=firebase_app())
+            return [fcm_outcome(response.exception) for response in batch.responses]
+        except exceptions.FirebaseError as exc:
+            return [fcm_outcome(exc)] * len(messages)
+        except (OSError, ValueError, TypeError, GoogleAuthError):
+            return [(FAILED, "fcm_configuration")] * len(messages)
+
     def send(self, message):
         """Do not propagate transport exceptions containing request URLs or payloads."""
         try:
             if message.provider == "fcm":
-                return send_fcm(message)
+                return self.send_fcm([message])[0]
             if message.provider != "apns" or message.environment not in ("sandbox", "production"):
                 return FAILED, "invalid_destination"
             host = "api.sandbox.push.apple.com" if message.environment == "sandbox" else "api.push.apple.com"
             headers, payload = apns_payload(message)
-            headers["authorization"] = self.authorize()
+            with self.signing_lock:
+                headers["authorization"] = self.authorize()
             response = self.client.post(f"https://{host}/3/device/{message.token}", json=payload, headers=headers)
             result = apns_outcome(response)
             if result[1] == "apns_configuration":
-                self.bearer = None
+                with self.signing_lock:
+                    self.bearer = None
             return result
         except (httpx.TransportError, TimeoutError, ConnectionError):
             return RETRY, "transport"

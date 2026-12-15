@@ -309,3 +309,13 @@ revoke messages. Review forces the review origin and disables both transports. K
 
 Enable the existing `follows` config flag for client rollout. Staff can select a visible event and use
 **Send test notification to me** in admin to test a personal inbox and registered device. No other recipient is added.
+
+The minute sweep starts batches for up to 45 seconds and finishes any in-flight batch. Each FCM call carries
+up to 500 individually addressed messages. APNs shares an HTTP/2 client across at most 16 concurrent requests
+per worker process. The worker rechecks each lease and registration before applying results.
+
+Treat `apns_configuration` and `fcm_configuration` as deployment alerts. Check the topic, bundle, environment,
+signing identity and credentials. Reload workers after changing their environment. A configuration failure stops
+that sweep. The next sweep picks up outstanding work and retries affected failures after one minute, subject to
+the five-attempt limit. No device action is needed. Only APNs `BadDeviceToken` quarantines a destination.
+Personal staff tests bypass category choices and still respect permission, quiet hours, visibility and session state.
