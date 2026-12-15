@@ -2,8 +2,6 @@
 
 from datetime import timedelta
 
-from django.apps import apps
-from django.conf import settings
 from django.db import transaction
 from django.db.models import F, Q
 from django.utils import timezone
@@ -31,17 +29,6 @@ def prune_receipts(now):
     cutoff = now - timedelta(days=31)
     for model in (DeviceRegistrationReceipt, ViewReceipt, MutationReceipt, DeviceRevokeReceipt):
         model.objects.filter(created_at__lt=cutoff).delete()
-    # The download and progress tables arrive in independent additive migrations.
-    rules = {
-        "ProgressMutationReceipt": ("prune-progress-receipts", {"created_at__lt": cutoff}),
-        "TransferClaim": ("prune-transfer-claims", {"updated_at__lt": cutoff}),
-        "DownloadAttempt": ("prune-download-attempts", {"expires_at__lt": now - timedelta(days=1)}),
-    }
-    for model in apps.get_app_config("events").get_models():
-        if model.__name__ in rules:
-            task, filters = rules[model.__name__]
-            if task not in settings.CELERY_BEAT_SCHEDULE:
-                model.objects.filter(**filters).delete()
 
 
 def compact_follows(cutoff):
