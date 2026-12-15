@@ -80,6 +80,7 @@ class CaptionDownloadSerializer(serializers.Serializer):
     """Each sidecar gets its own checksum and purpose-bound token."""
 
     lang = serializers.CharField()
+    label = serializers.CharField()
     url = serializers.URLField()
     size_bytes = serializers.IntegerField()
     sha256 = serializers.CharField()

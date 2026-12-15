@@ -168,14 +168,14 @@ class MediaView(APIView):
                 logger.info(
                     "Download admitted license=%s object=%s user=%s", download.pk, self.purpose, download.user_id
                 )
-        if grant:
-            response["Access-Control-Allow-Origin"] = "*"
-            response["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, Accept-Ranges"
         return response
 
     def finalize_response(self, *args, **kwargs):
         response = super().finalize_response(*args, **kwargs)
         response["Cache-Control"] = "private, no-store"
+        if getattr(self.request, "granted_asset", None):
+            response["Access-Control-Allow-Origin"] = "*"
+            response["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, Accept-Ranges"
         response["X-Content-Type-Options"] = "nosniff"
         return response
 

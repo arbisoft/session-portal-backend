@@ -8,6 +8,7 @@ import subprocess
 import time
 import uuid
 from datetime import timedelta
+from functools import partial
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
@@ -17,18 +18,22 @@ from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from django.contrib.auth.models import Group
+from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage
+from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from events.factories import EventPresenterFactory, TagFactory, UserFactory
+from events.middleware import download_errors
 from events.models import DownloadAttempt, DownloadLicense, MediaRendition, TransferClaim, VideoAsset
 from events.services.eligibility import change_asset
 from events.tasks import prune_download_attempts, prune_transfer_claims, reconcile_licences
-from events.tests.test_mobile import OBJECT
+from events.tests.test_mobile import OBJECT, catalog  # pylint: disable=unused-import
 from events.tests.test_video_stream import CONTENT, body
 from users.models import REVIEWERS, DeviceSession, MobileAppConfig, User, UserProfile
-from users.tests.test_mobile import LOGIN, attempt, post, race
+from users.tasks import expire_stale_sessions
+from users.tests.test_mobile import LOGIN, REVIEW, attempt, post, race
 
 pytestmark = pytest.mark.django_db
 ROOT = "/api/v1/me/downloads/"
@@ -265,6 +270,8 @@ def test_ineligible_never_revives(library, action):
         result = validate(client, item(data))
         assert result["status"] == ("media_changed" if action == "media_changed" else "revoked")
         assert result["revision"] == 2
+        if action == "not_supported":
+            assert result["reason"] == "unpublished"
 
 
 def test_reconciliation(library):
@@ -557,8 +564,7 @@ def test_proxy_range_and_switch(library, proxy, settings):
         headers = {"Range": "bytes=4-", "If-Match": first.headers["ETag"]}
         fresh = cellular(url, 4)
 
-        def fetch():
-            return requests.get(fresh, headers=headers, timeout=5)
+        fetch = partial(requests.get, fresh, headers=headers, timeout=5)
 
         replies = sorted(race(fetch, fetch), key=lambda response: response.status_code)
         assert replies[0].status_code == 206 and replies[0].content == content[4:]
@@ -572,3 +578,99 @@ def test_proxy_range_and_switch(library, proxy, settings):
                 and content[4:] not in mismatch.content
             )
             headers["If-Match"] = requests.head(url, timeout=5).headers["ETag"]
+
+
+def test_encoded_file_and_short_tail(library, settings, monkeypatch, tmp_path):
+    """A capped 206 followed by a sub-4 KiB tail reconstructs exactly the selected copy."""
+    _, asset, _ = library
+    storage = FileSystemStorage(location=tmp_path / "renditions")
+    monkeypatch.setattr(MediaRendition.file.field, "storage", storage)
+    limit = 8 * 1024 * 1024
+    content = b"x" * limit + b"tail"
+    storage.save("copy.mp4", ContentFile(content))
+    asset.renditions.update(
+        file="copy.mp4", label="540p", size_bytes=len(content), sha256=hashlib.sha256(content).hexdigest()
+    )
+    descriptor = issue(library).json()
+    receiver = APIClient()
+    url = descriptor["url"]
+    first = receiver.get(cellular(url), HTTP_RANGE="bytes=0-")
+    assert first.status_code == 206 and int(first["Content-Length"]) == limit
+    tail = receiver.get(cellular(url, limit), HTTP_RANGE=f"bytes={limit}-", HTTP_IF_MATCH=first["ETag"])
+    assert tail.status_code == 206 and int(tail["Content-Length"]) == 4
+    assert hashlib.sha256(body(first) + body(tail)).hexdigest() == descriptor["sha256"]
+    settings.MEDIA_SERVE_MODE = "xaccel"
+    response = receiver.get(cellular(url), HTTP_X_ACCEL_CAPABLE="1")
+    assert response["X-Accel-Redirect"] == "/_protected/media_cors/renditions/copy.mp4"
+
+
+def test_policy_and_throttle(library):
+    """The configured term may be shorter than grace. Both are evaluated on the server."""
+    client, _, data = library
+    config = MobileAppConfig.objects.get()
+    config.download_policy.update(license_ttl_days=1)
+    config.save()
+    now = timezone.now()
+    with patch("events.services.downloads.timezone.now", return_value=now):
+        assert parse_datetime(client.get(OPTIONS).json()["offline_valid_until_preview"]) == now + timedelta(days=1)
+    with patch("events.v1.downloads.IssueThrottle.get_rate", return_value="1/hour"):
+        assert issue(library).status_code == 201
+        response = client.post(ROOT, {**data, "transfer_id": str(uuid.uuid4())}, format="json")
+        assert response.status_code == 429 and response.json()["code"] == "throttled"
+    assert TransferClaim.objects.count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_error_budget_and_no_redirect(rf):
+    """An unexpected oversized error is replaced even outside DRF."""
+    request = rf.get(ROOT + str(uuid.uuid4()) + "/file/")
+    for status in (302, 401, 410, 500, 502, 503, 504):
+        oversized = HttpResponse(b"x" * 4097, status=status)
+        response = download_errors(lambda _, value=oversized: value)(request)
+        assert response.status_code >= 400 and len(response.content) <= 4096
+        assert response["Cache-Control"] == "private, no-store"
+
+
+@pytest.mark.parametrize("beat", [False, True])
+def test_abandoned_reviewer_slots(library, settings, beat):
+    """An expired installation never prevents a reviewer signing into another phone and downloading."""
+    _, asset, data = library
+    settings.REVIEW_ENVIRONMENT = True
+    settings.PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+    family = DeviceSession.objects.get()
+    user = family.user
+    user.groups.add(Group.objects.create(name=REVIEWERS))
+    user.set_password("reviewer-test")
+    user.save()
+    UserProfile.objects.filter(user=user).update(reviewer_expires_at=timezone.now() + timedelta(days=30))
+    family.kind = "reviewer"
+    family.expires_hard_at = timezone.now() + timedelta(days=1)
+    family.save()
+    asset.event.review_only = True
+    asset.event.save()
+    assert issue(library).status_code == 201
+    seed = DownloadLicense.objects.get()
+    others = []
+    for _ in range(19):
+        others.append(
+            DownloadLicense(
+                transfer_id=uuid.uuid4(),
+                user=user,
+                session=family,
+                video_asset=asset,
+                event_id=asset.event_id,
+                association_id=asset.association_id,
+                rendition_id=seed.rendition_id,
+                media_version=asset.media_version,
+                offline_valid_until=seed.offline_valid_until,
+                validated_visibility_version=seed.validated_visibility_version,
+            )
+        )
+    DownloadLicense.objects.bulk_create(others)
+    DeviceSession.objects.update(expires_hard_at=timezone.now(), refresh_expires_at=timezone.now())
+    if beat:
+        expire_stale_sessions()
+    pair = post(REVIEW, attempt(email=user.email, password="reviewer-test")).json()
+    new = APIClient()
+    new.credentials(HTTP_AUTHORIZATION="Bearer " + pair["access"], HTTP_X_DEVICE_ID=pair["device"]["device_id"])
+    assert new.post(ROOT, data, format="json").status_code == 201

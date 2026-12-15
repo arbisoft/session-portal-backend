@@ -210,7 +210,7 @@ def create_license(family: DeviceSession, data: dict, version: str | None) -> Do
 def reserve(session: DeviceSession, data: dict, version: str | None) -> tuple[DownloadLicense, bool]:
     """Run inside the response transaction so even grant failures roll back a new reservation."""
     family = lock_family(session)
-    claim = lock_claim(family, data["transfer_id"], "issuing")
+    claim = lock_claim(family, data["transfer_id"], TransferClaim.State.ISSUING)
     if claim.state == "cancelled":
         raise MobileError("transfer_cancelled", 410)
     fingerprint = hashlib.sha256(f"{data['event_id']}:{data['rendition_id']}".encode()).hexdigest()

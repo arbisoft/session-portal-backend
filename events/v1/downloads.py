@@ -63,6 +63,7 @@ def download_urls(request: Request, row: DownloadLicense) -> dict:
         captions.append(
             {
                 "lang": "en",
+                "label": "English",
                 "size_bytes": field.size,
                 "sha256": digest(Path(field.path)),
                 "url": settings.PUBLIC_API_ORIGIN + cue,

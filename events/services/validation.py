@@ -92,7 +92,9 @@ def validate_one(session: DeviceSession, item: dict) -> dict:
         revoke(row, reason, now)
         if reason == "media_changed":
             return result(row, "media_changed")
-        if reason not in {"deleted", "unpublished", "detached", "account_inactive", "not_supported"}:
+        if reason == "not_supported":
+            reason = "unpublished"
+        if reason not in {"deleted", "unpublished", "detached", "account_inactive"}:
             reason = "session_revoked"
         return result(row, "revoked", reason)
     return extend(row, item, now)
