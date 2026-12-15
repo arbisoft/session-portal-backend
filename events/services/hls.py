@@ -5,7 +5,6 @@ import os
 import shutil
 import subprocess
 import tempfile
-from datetime import timedelta
 from functools import partial
 from pathlib import Path
 
@@ -18,6 +17,7 @@ from django.utils import timezone
 
 from events.grants import issue, safe_name
 from events.models import HlsPackage, MediaRendition
+from events.services.hls_lifecycle import asset_root, fail_jobs, recover_stale_jobs, retire, retry_package
 from events.v1.transcoding import plan_conversion
 from events.visibility import playable_assets
 from users.config import version_tuple
@@ -69,37 +69,29 @@ def dispatch(asset_id, version):
     try:
         generate_hls.apply_async(args=[asset_id, version], queue="media")
     except Exception:  # pylint: disable=broad-exception-caught
-        HlsPackage.objects.filter(asset_id=asset_id, media_version=version, status=Status.PENDING).update(
-            status=Status.FAILED
-        )
+        fail_jobs(HlsPackage.objects.filter(asset_id=asset_id, media_version=version, status=Status.PENDING))
         logger.exception("HLS dispatch failed asset=%s", asset_id)
 
 
 @transaction.atomic
 def enqueue(asset_id, version):
     """Serialize admission across web processes and publication workers."""
-    if not enabled() or not current_assets().filter(pk=asset_id, media_version=version).exists():
+    current = current_assets().select_for_update(of=("self",)).filter(pk=asset_id, media_version=version)
+    if not enabled() or not current.exists():
         return
     Path(settings.MEDIA_ROOT).mkdir(parents=True, exist_ok=True)
     if not available_space():
         return
     advisory_lock("hls", "queue")
     active = HlsPackage.objects.filter(status__in=[Status.PENDING, Status.PROCESSING])
-    expiry = timezone.now() - timedelta(seconds=settings.VIDEO_TRANSCODE_TIMEOUT_SECONDS + 3600)
-    active.filter(status=Status.PROCESSING, updated_at__lt=expiry).update(status=Status.FAILED)
-    # The waiting time can include every job ahead of this one.
-    queue_expiry = timezone.now() - timedelta(seconds=20 * (settings.VIDEO_TRANSCODE_TIMEOUT_SECONDS + 3600))
-    active.filter(status=Status.PENDING, updated_at__lt=queue_expiry).update(status=Status.FAILED)
+    recover_stale_jobs()
     if active.count() >= 20:
         return
     package, created = HlsPackage.objects.select_for_update().get_or_create(
         asset_id=asset_id, media_version=version, defaults={"status": Status.PENDING}
     )
-    if not created:
-        if package.status != Status.FAILED:
-            return
-        package.status = Status.PENDING
-        package.save()
+    if not created and not retry_package(package):
+        return
     transaction.on_commit(partial(dispatch, asset_id, version))
 
 
@@ -244,8 +236,12 @@ def settle(job, folder, inventory):
     )
     if not locked:
         return
-    locked.status = Status.RETIRED if current else Status.FAILED
-    if current and inventory:
+    if not current:
+        retire(HlsPackage.objects.filter(pk=locked.pk))
+        return
+    retire(HlsPackage.objects.filter(asset_id=job.asset_id, media_version__lt=job.media_version))
+    locked.status = Status.RETIRED
+    if inventory:
         target = folder.parent / str(job.media_version)
         if target.exists():
             # A crash between rename and DB commit leaves an unadvertised complete tree.
@@ -269,14 +265,16 @@ def build_package(video_asset_id, media_version):
             return
         job.status = Status.PROCESSING
         job.save()
+    lease = HlsPackage.objects.filter(pk=job.pk, status=Status.PROCESSING, updated_at=job.updated_at)
     try:
         asset = current_assets().filter(pk=video_asset_id, media_version=media_version).first()
-        if not asset or not enabled() or not available_space():
-            HlsPackage.objects.filter(pk=job.pk, updated_at=job.updated_at).update(status=Status.FAILED)
+        if not asset:
+            retire(lease)
             return
-        root = Path(settings.MEDIA_ROOT) / "hls" / str(asset.pk)
-        if root.resolve() != root:
-            raise ValueError("Unsafe HLS root")
+        if not enabled() or not available_space():
+            fail_jobs(lease)
+            return
+        root = asset_root(asset.pk)
         root.mkdir(parents=True, exist_ok=True)
         if not connection.in_atomic_block:
             connection.close()
@@ -285,7 +283,7 @@ def build_package(video_asset_id, media_version):
             inventory = package_files(asset, folder)
             settle(job, folder, inventory)
     except Exception:
-        HlsPackage.objects.filter(pk=job.pk, updated_at=job.updated_at).update(status=Status.FAILED)
+        fail_jobs(lease)
         raise
 
 

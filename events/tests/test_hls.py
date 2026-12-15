@@ -1,6 +1,7 @@
 """Generate and walk a real multi-resolution fMP4 package."""
 
 # pylint: disable=redefined-outer-name,unused-import
+import os
 import re
 from datetime import timedelta
 from pathlib import Path
@@ -18,7 +19,8 @@ from events.grants import sign_grant, verify
 from events.models import HlsPackage, VideoAsset
 from events.services.eligibility import change_asset
 from events.services.hls import MASTER, Status, enqueue, published
-from events.tasks import generate_hls
+from events.services.hls_lifecycle import GRANT_GRACE, MAX_FAILURES
+from events.tasks import generate_hls, prune_hls
 from events.tests.test_mobile import OBJECT, catalog
 from events.tests.test_progress import web_client
 from events.tests.test_transcoding import encode, needs_ffmpeg
@@ -138,7 +140,7 @@ def test_limits_and_lost_version(package, monkeypatch):
     enqueue(asset.pk, asset.media_version)
     change_asset(asset.pk, captions_file="replacement.vtt")
     generate_hls(asset.pk, asset.media_version)
-    assert HlsPackage.objects.get().status == Status.FAILED
+    assert HlsPackage.objects.get().status == Status.RETIRED
 
 
 def test_publication_policy(package, django_capture_on_commit_callbacks):
@@ -170,3 +172,85 @@ def test_web_and_unbound_grants(package):
         for principal in ("web", "mobile"):
             token = sign_grant({**grant, "client": principal, "session": None})
             assert APIClient().get(OBJECT + route + "?st=" + token).status_code == 401
+
+
+@pytest.mark.parametrize("reason", ["version", "detach", "uncertified", "archive", "delete"])
+def test_grace_period(package, tmp_path, reason):
+    """Retirement retains the old path even when the asset itself is gone."""
+    _, asset = package
+    job = HlsPackage.objects.create(asset=asset, media_version=asset.media_version, status=Status.READY)
+    tree = tmp_path / "hls" / str(asset.pk) / str(asset.media_version)
+    tree.mkdir(parents=True)
+    (tree / "master.m3u8").write_text("test", encoding="utf-8")
+    if reason == "version":
+        asset = change_asset(asset.pk, captions_file="new.vtt")
+        assert not HlsPackage.objects.filter(asset=asset, media_version=asset.media_version).exists()
+    elif reason == "detach":
+        change_asset(asset.pk, event_id=None)
+    elif reason == "uncertified":
+        change_asset(asset.pk, playable_on_mobile=False)
+    elif reason == "archive":
+        asset.event.status = "ARCHIVED"
+        asset.event.save()
+    else:
+        asset.delete()
+    job.refresh_from_db()
+    assert job.status == Status.RETIRED and job.retired_at
+    assert str(job.retired_asset_id) == tree.parent.name
+    with patch("events.services.hls_lifecycle.timezone.now", return_value=job.retired_at + timedelta(hours=6)):
+        prune_hls()
+    assert tree.exists()
+    with patch("events.services.hls_lifecycle.timezone.now", return_value=job.retired_at + GRANT_GRACE + timedelta(1)):
+        prune_hls()
+        prune_hls()
+    assert not tree.exists() and not HlsPackage.objects.exists()
+
+
+def test_settlement_and_missing_tree(package, tmp_path):
+    """A later settlement also retires legacy rows, even if their files are already gone."""
+    _, asset = package
+    asset = change_asset(asset.pk, captions_file="new.vtt")
+    old = HlsPackage.objects.create(asset=asset, media_version=asset.media_version - 1, status=Status.READY)
+    enqueue(asset.pk, asset.media_version)
+    with patch("events.services.hls.package_files", return_value={"360": 1}):
+        generate_hls(asset.pk, asset.media_version)
+    old.refresh_from_db()
+    assert old.status == Status.RETIRED
+    HlsPackage.objects.filter(pk=old.pk).update(retired_at=timezone.now() - timedelta(days=1))
+    prune_hls()
+    assert HlsPackage.objects.get().status == Status.READY
+    assert (tmp_path / "hls" / str(asset.pk) / str(asset.media_version)).exists()
+
+
+def test_backoff_and_workdir_cleanup(package, tmp_path):
+    """Repeated playback cannot immediately retry or resurrect an exhausted encode."""
+    _, asset = package
+    with patch("events.services.hls_lifecycle.logger.error") as alert:
+        for attempt in range(1, MAX_FAILURES + 1):
+            enqueue(asset.pk, asset.media_version)
+            with patch("events.services.hls.package_files", side_effect=ValueError), pytest.raises(ValueError):
+                generate_hls(asset.pk, asset.media_version)
+            job = HlsPackage.objects.get()
+            assert job.attempts == attempt and job.last_failed_at
+            enqueue(asset.pk, asset.media_version)
+            assert HlsPackage.objects.get().status == Status.FAILED
+            HlsPackage.objects.update(last_failed_at=timezone.now() - timedelta(days=1))
+        enqueue(asset.pk, asset.media_version)
+        assert HlsPackage.objects.get().status == Status.FAILED
+        alert.assert_called_once()
+    root = tmp_path / "hls" / str(asset.pk)
+    abandoned = root / "tmp-old"
+    abandoned.mkdir()
+    os.utime(abandoned, (0, 0))
+    recent = root / "tmp-new"
+    recent.mkdir()
+    (root / "tmp-link").symlink_to(tmp_path, target_is_directory=True)
+    prune_hls()
+    assert not abandoned.exists() and recent.exists() and (root / "tmp-link").is_symlink()
+
+
+def test_no_package_to_retire(package):
+    _, asset = package
+    change_asset(asset.pk, captions_file="new.vtt")
+    prune_hls()
+    assert not HlsPackage.objects.exists()

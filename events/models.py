@@ -533,14 +533,18 @@ class ProgressMutationReceipt(models.Model):
 class HlsPackage(models.Model):
     """Reserve one worker slot per version and publish only a complete object inventory."""
 
-    asset = models.ForeignKey(VideoAsset, on_delete=models.CASCADE)
+    asset = models.ForeignKey(VideoAsset, on_delete=models.SET_NULL, null=True)
+    retired_asset_id = models.PositiveBigIntegerField(null=True)
+    retired_at = models.DateTimeField(null=True, db_index=True)
+    attempts = models.PositiveIntegerField(default=0)
+    last_failed_at = models.DateTimeField(null=True)
     media_version = models.PositiveIntegerField()
     status = models.CharField(max_length=12, choices=MediaRendition.Status.choices, db_index=True)
     inventory = models.JSONField(default=dict)
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
-        return f"{self.asset_id}/{self.media_version} ({self.status})"
+        return f"{self.asset_id or self.retired_asset_id}/{self.media_version} ({self.status})"
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["asset", "media_version"], name="uniq_hls_package")]

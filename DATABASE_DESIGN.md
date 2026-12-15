@@ -63,9 +63,13 @@ erDiagram
         datetime created_at
     }
 
-    VideoAsset ||--o{ HlsPackage : packages
+    VideoAsset |o--o{ HlsPackage : packages
     HlsPackage {
         bigint asset_id FK
+        bigint retired_asset_id
+        datetime retired_at
+        int attempts
+        datetime last_failed_at
         int media_version
         string status
         json inventory

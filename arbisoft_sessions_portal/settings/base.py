@@ -354,6 +354,7 @@ DIRECTORY_MAX_DISABLE = int(os.getenv("DIRECTORY_MAX_DISABLE", "5"))
 CELERY_BEAT_SCHEDULE.update({
     "directory-nightly": {"task": "users.tasks.sync_directory", "schedule": crontab(hour=2, minute=0)},
     "directory-age": {"task": "users.tasks.monitor_directory", "schedule": 900},
+    "prune-hls": {"task": "events.tasks.prune_hls", "schedule": 3600},
     "prune-progress-receipts": {"task": "events.tasks.prune_progress_receipts", "schedule": 86400},
     'beat-heartbeat': {'task': 'users.tasks.beat_heartbeat', 'schedule': 60},
     'expire-stale-sessions': {'task': 'users.tasks.expire_stale_sessions', 'schedule': 86400},

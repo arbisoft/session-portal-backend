@@ -6,11 +6,12 @@ from functools import partial
 from django.db import models, transaction
 from django.utils import timezone
 
-from events.models import Event, PublicationCandidate, VideoAsset
+from events.models import Event, HlsPackage, PublicationCandidate, VideoAsset
 from events.queries import ProtectedFieldMutationError
 from events.services.captions import converted_name
 from events.services.hls import enabled as hls_enabled
 from events.services.hls import published
+from events.services.hls_lifecycle import retire
 from events.services.licenses import revoke_licenses
 from events.slugs import writable
 
@@ -54,6 +55,7 @@ def save_event(event, args, kwargs):
         event.refresh_from_db()
         if event.status != "PUBLISHED" or old.review_only != event.review_only:
             revoke_licenses(timezone.now(), "unpublished", event_id=event.pk)
+            retire(HlsPackage.objects.filter(asset__event_id=event.pk))
         touch(event)
 
 
@@ -110,7 +112,9 @@ def change_asset(pk, *, expected=None, **changes):
     models.Model.save(
         asset, update_fields={*changes, "modified", "association_id", "media_version", "playable_on_mobile"}
     )
-    touch_associations(events, asset, moved or changes.get("status") == "READY")
+    packages = HlsPackage.objects.filter(asset_id=pk)
+    retire(packages.exclude(media_version=asset.media_version) if asset.playable_on_mobile else packages)
+    touch_associations(events, asset, moved or changes.get("status") == "READY" or "captions_file" in changes)
     return asset
 
 
@@ -120,6 +124,7 @@ def delete_assets(queryset):
     ids = list(queryset.values_list("event_id", flat=True))
     events = list(Event.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
     revoke_licenses(timezone.now(), "deleted", video_asset__in=queryset)
+    retire(HlsPackage.objects.filter(asset__in=queryset))
     result = models.QuerySet.delete(queryset)
     for event in events:
         touch(event)
