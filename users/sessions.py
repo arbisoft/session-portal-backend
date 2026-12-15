@@ -77,13 +77,37 @@ def lock_ownership(token_hash, now):
     )[0]
 
 
+def lock_counters(devices, now, supplied=None):
+    """Acquire all old and new token counters in hash order after locking families."""
+    hashes = {digest(device.push_token) for device in devices if device.push_token}
+    if supplied:
+        hashes.add(digest(supplied))
+    return {key: lock_ownership(key, now) for key in sorted(hashes)}
+
+
+def advance_ownership(counter, now, expected=None):
+    """Consume exactly one transition, optionally fenced by a re-attestation snapshot."""
+    rows = PushTokenOwnership.objects.filter(pk=counter.pk)
+    if expected is not None:
+        rows = rows.filter(assignment_seq=expected)
+    if not rows.update(assignment_seq=counter.assignment_seq + 1, updated_at=now):
+        raise MobileError("token_ownership_conflict", 409)
+
+
+def clear_token(device, now):
+    """Withdraw a registration without ending the active sign-in."""
+    if device.push_token:
+        advance_ownership(lock_ownership(digest(device.push_token), now), now)
+    device.push_token = None
+    device.token_generation += 1
+    device.registration_revision += 1
+    device.save(update_fields=["push_token", "token_generation", "registration_revision"])
+
+
 def reset_registration(device, now, *, replacement=False):
     """Clear registration state and fence stale writes from the previous session."""
     if device.push_token:
-        ownership = lock_ownership(digest(device.push_token), now)
-        ownership.assignment_seq += 1
-        ownership.updated_at = now
-        ownership.save()
+        advance_ownership(lock_ownership(digest(device.push_token), now), now)
     if device.push_token or not replacement:
         device.token_generation += 1
     device.registration_revision += 1
@@ -105,7 +129,9 @@ def close_family(family, now, reason, *, replacement=False):
         family.revoked_at = now
         family.revoke_reason = reason
         revoke_licenses(now, reason, session=family)
-    family.preview_pubkey = family.push_recovery = None
+    family.preview_pubkey = None
+    if reason != "reuse":
+        family.push_recovery = None
     family.save(update_fields=["expired_at", "revoked_at", "revoke_reason", "preview_pubkey", "push_recovery"])
     if not replacement and family.device.active_session_id == family.id:
         reset_registration(family.device, now)
@@ -234,7 +260,9 @@ def revoke_user_sessions(user_id):
     devices = UserDevice.objects.select_for_update().filter(pk__in=sessions.values("device_id")).order_by("pk")
     locked = {device.pk: device for device in devices}
     now = timezone.now()
-    for family in sessions.select_for_update().filter(device_id__in=locked).order_by("pk"):
+    families = list(sessions.select_for_update().filter(device_id__in=locked).order_by("pk"))
+    lock_counters(locked.values(), now)
+    for family in families:
         family.device = locked[family.device_id]
         close_family(family, now, "account_inactive")
     revoke_licenses(now, "account_inactive", user_id=user_id)

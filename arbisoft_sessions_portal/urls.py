@@ -38,6 +38,7 @@ urlpatterns = [
 
     path('admin/', admin.site.urls),
     path('api/v1/users/', include('users.v1.urls')),
+    path('api/v1/me/', include('users.v1.me_urls')),
     path('api/v1/events/', include('events.v1.urls')),
 ]
 
