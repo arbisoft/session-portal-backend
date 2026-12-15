@@ -376,14 +376,15 @@ CELERY_BEAT_SCHEDULE.update({
         ('publish_notifications', 60), ('repair_candidates', 600), ('deliver_notifications', 60),
     )
 })
-CELERY_TASK_ROUTES = {
+CELERY_TASK_ROUTES = globals().get('CELERY_TASK_ROUTES', {})
+CELERY_TASK_ROUTES.update({
     name: {'queue': 'push'} for name in (
         'users.tasks.publish_notifications', 'users.tasks.repair_candidates',
         'users.tasks.deliver_notifications', 'users.push.revoke.send_revoke',
     )
-}
-CELERY_BEAT_SCHEDULE.update({
-    'prune-engagement': {'task': 'users.tasks.prune_engagement', 'schedule': 86400},
-    'reconcile-licences': {'task': 'users.tasks.reconcile_licences', 'schedule': 600},
-    'reconcile-all-licences': {'task': 'users.tasks.reconcile_licences', 'schedule': 86400, 'args': (True,)},
+})
+CELERY_BEAT_SCHEDULE['prune-engagement'] = {'task': 'users.tasks.prune_engagement', 'schedule': 86400}
+CELERY_BEAT_SCHEDULE.setdefault('reconcile-licences', {'task': 'users.tasks.reconcile_licences', 'schedule': 600})
+CELERY_BEAT_SCHEDULE.setdefault('reconcile-all-licences', {
+    'task': 'users.tasks.reconcile_licences', 'schedule': 86400, 'args': (True,),
 })

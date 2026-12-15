@@ -24,7 +24,7 @@ from users.tasks import expire_stale_sessions, prune_credentials, prune_engageme
 from users.tests.engagement import ME, mobile, publish, uid
 from users.tests.test_engagement import notify
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = pytest.mark.django_db
 
 
 def test_pruning_preserves_fences(mobile):

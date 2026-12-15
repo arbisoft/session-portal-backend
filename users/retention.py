@@ -3,12 +3,13 @@
 from datetime import timedelta
 
 from django.apps import apps
+from django.conf import settings
 from django.db import transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
 from events.models import DownloadLicense, ViewReceipt
-from users.identity import advisory_lock
+from users import identity
 from users.models import (
     DeviceRegistrationReceipt,
     DeviceRevokeReceipt,
@@ -32,13 +33,15 @@ def prune_receipts(now):
         model.objects.filter(created_at__lt=cutoff).delete()
     # The download and progress tables arrive in independent additive migrations.
     rules = {
-        "ProgressMutationReceipt": {"created_at__lt": cutoff},
-        "TransferClaim": {"updated_at__lt": cutoff},
-        "DownloadAttempt": {"expires_at__lt": now - timedelta(days=1)},
+        "ProgressMutationReceipt": ("prune-progress-receipts", {"created_at__lt": cutoff}),
+        "TransferClaim": ("prune-transfer-claims", {"updated_at__lt": cutoff}),
+        "DownloadAttempt": ("prune-download-attempts", {"expires_at__lt": now - timedelta(days=1)}),
     }
     for model in apps.get_app_config("events").get_models():
         if model.__name__ in rules:
-            model.objects.filter(**rules[model.__name__]).delete()
+            task, filters = rules[model.__name__]
+            if task not in settings.CELERY_BEAT_SCHEDULE:
+                model.objects.filter(**filters).delete()
 
 
 def compact_follows(cutoff):
@@ -46,7 +49,7 @@ def compact_follows(cutoff):
     stale = FollowState.objects.filter(following=False, updated_at__lt=cutoff)
     for user_id in stale.values_list("user_id", flat=True).distinct().iterator():
         with transaction.atomic():
-            advisory_lock("follow", user_id)
+            identity.advisory_lock("follow", user_id)
             rows = list(stale.select_for_update().filter(user_id=user_id))
             FollowFloor.objects.bulk_create(
                 [
