@@ -1,0 +1,185 @@
+"""Inspect stored bytes, normalize outside row locks, then recheck before publishing."""
+
+import logging
+import os
+import struct
+import subprocess
+import tempfile
+from pathlib import Path
+
+import ffmpeg
+
+from django.conf import settings
+from django.core.files import File
+from django.db import transaction
+
+from events.models import MediaAudit, VideoAsset
+from events.services.eligibility import change_asset
+from events.v1.transcoding import TranscodeError, make_web_playable, plan_conversion
+
+logger = logging.getLogger("asp_api")
+
+
+def fast_start(path):
+    """Walk top-level MP4 boxes without reading a multi-gigabyte mdat."""
+    length = path.stat().st_size
+    with path.open("rb") as stream:
+        seen = False
+        while stream.tell() + 8 <= length:
+            start = stream.tell()
+            size, kind = struct.unpack(">I4s", stream.read(8))
+            if size == 1:
+                size = int.from_bytes(stream.read(8), "big")
+            elif size == 0:
+                size = length - start
+            if start + size < stream.tell() or start + size > length:
+                return False
+            if kind == b"moov":
+                seen = True
+            if kind == b"mdat":
+                return seen
+            stream.seek(start + size)
+    return False
+
+
+def inspect_media(path, *, decode=False):
+    metadata = ffmpeg.probe(str(path))
+    plan = plan_conversion(metadata)
+    video = next(s for s in metadata["streams"] if s["index"] == plan.video_index)
+    audio = next((s for s in metadata["streams"] if s["index"] == plan.audio_index), {})
+    info = metadata["format"]
+    details = dict(
+        codec=video.get("codec_name"),
+        pix_fmt=video.get("pix_fmt"),
+        audio=audio.get("codec_name"),
+        fast_start=fast_start(path),
+        duration=int(float(info["duration"])),
+    )
+    if decode:
+        result = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path), "-f", "null", "-"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=settings.VIDEO_TRANSCODE_TIMEOUT_SECONDS,
+            check=False,
+        )
+        details["readable"] = result.returncode == 0
+    details["compatible"] = bool(
+        path.suffix.lower() == ".mp4"
+        and "mp4" in info["format_name"].split(",")
+        and info.get("tags", {}).get("major_brand") != "qt  "
+        and plan.copy_video
+        and (plan.audio_index is None or plan.copy_audio)
+        and details["fast_start"]
+        and details["duration"] > 0
+    )
+    return details
+
+
+PROBE_ERRORS = (
+    ffmpeg.Error,
+    TranscodeError,
+    OSError,
+    KeyError,
+    ValueError,
+    subprocess.TimeoutExpired,
+    struct.error,
+)
+
+
+def inspect_or_fail(path, **kwargs):
+    try:
+        return inspect_media(path, **kwargs)
+    except PROBE_ERRORS as exc:
+        return dict(compatible=False, error=type(exc).__name__)
+
+
+def audit(asset, *, dry_run=False):
+    details = (
+        inspect_or_fail(Path(asset.video_file.path), decode=True) if asset.video_file else {"compatible": False}
+    )
+    passed = details["compatible"] and details["readable"] and details["duration"] == asset.duration
+    if not dry_run:
+        with transaction.atomic():
+            current = change_asset(
+                asset.pk,
+                expected={
+                    "status": "READY",
+                    "media_version": asset.media_version,
+                    "video_file": asset.video_file.name,
+                },
+                playable_on_mobile=passed,
+            )
+            if current:
+                MediaAudit.objects.create(asset=current, passed=passed, details=details)
+    return passed, details
+
+
+def thumbnail(asset, path, duration):
+    if asset.thumbnail:
+        return asset.thumbnail.name
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            target = os.path.join(folder, "poster.jpg")
+            ffmpeg.input(str(path), ss=duration * 0.2).output(target, vframes=1).overwrite_output().run(quiet=True)
+            with open(target, "rb") as poster:
+                asset.thumbnail.save("poster.jpg", File(poster), save=False)
+                return asset.thumbnail.name
+    except (ffmpeg.Error, OSError):
+        logger.warning("Thumbnail generation failed asset=%s", asset.pk)
+        return ""
+
+
+def discard(asset, path):
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.exception("convert_videoassets_discard_failed asset=%s", asset.pk)
+
+
+def ingest_source(asset, path, *, backfill=False):
+    """Use a fresh output name for replacements and never overwrite a concurrent edit."""
+    source = Path(path)
+    storage = asset.video_file.storage
+    original = asset.video_file.name
+    expected = {"video_file": original, "media_version": asset.media_version}
+    output = source
+    details = inspect_or_fail(source)
+    if not details["compatible"]:
+        name = storage.get_available_name(str(Path(original).with_suffix(".mp4")))
+        output = Path(storage.path(name))
+        try:
+            make_web_playable(source, output)
+            if not VideoAsset.objects.filter(pk=asset.pk, **expected).exists():
+                discard(asset, output)
+                raise VideoAsset.DoesNotExist
+            details = inspect_or_fail(output)
+        except VideoAsset.DoesNotExist as exc:
+            raise TranscodeError("Asset changed during conversion") from exc
+        except TranscodeError:
+            details = {"compatible": False}
+    if not details["compatible"]:
+        if output != source:
+            discard(asset, output)
+        if not backfill:
+            change_asset(asset.pk, expected=expected, status="FAILED")
+        raise TranscodeError("Video normalization failed")
+    duration = details["duration"]
+    name = original if output == source else str(output.relative_to(storage.location))
+    changes = dict(
+        video_file=name,
+        duration=duration,
+        file_size=output.stat().st_size,
+        status="READY",
+        playable_on_mobile=True,
+    )
+    if not backfill:
+        changes["thumbnail"] = thumbnail(asset, output, duration)
+    updated = change_asset(asset.pk, expected=expected, **changes)
+    if not updated:
+        if output != source:
+            discard(asset, output)
+        raise TranscodeError("Asset changed during conversion")
+    if output != source and not VideoAsset.objects.filter(video_file=original).exists():
+        transaction.on_commit(lambda: discard(asset, source))
+    return updated

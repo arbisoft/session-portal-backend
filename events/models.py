@@ -3,8 +3,6 @@ import os
 import uuid
 from operator import attrgetter
 
-import ffmpeg
-
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.base import File
@@ -12,6 +10,7 @@ from django.core.files.storage import FileSystemStorage
 from django.core.validators import FileExtensionValidator
 from django.db import models, transaction
 from django.db.models import Prefetch
+from django.utils.deconstruct import deconstructible
 from django.utils.translation import gettext_lazy as _
 
 from events.queries import ProtectedFieldMutationError, ProtectedQuerySet, VideoAssetQuerySet
@@ -65,15 +64,19 @@ VIDEOS_DIR = "videos"
 THUMBNAILS_DIR = "thumbnails"
 CAPTIONS_DIR = "captions"
 PUBLIC_MEDIA_DIRS = (THUMBNAILS_DIR, CAPTIONS_DIR)
-video_storage = FileSystemStorage(
-    location=settings.MEDIA_ROOT / VIDEOS_DIR, base_url=f"{settings.MEDIA_URL}{VIDEOS_DIR}/"
-)
-thumbnail_storage = FileSystemStorage(
-    location=settings.MEDIA_ROOT / THUMBNAILS_DIR, base_url=f"{settings.MEDIA_URL}{THUMBNAILS_DIR}/"
-)
-captions_storage = FileSystemStorage(
-    location=settings.MEDIA_ROOT / CAPTIONS_DIR, base_url=f"{settings.MEDIA_URL}{CAPTIONS_DIR}/"
-)
+
+
+@deconstructible
+class MediaStorage(FileSystemStorage):
+    """Keep machine-specific absolute paths out of migration state."""
+
+    def __init__(self, directory):
+        super().__init__(location=settings.MEDIA_ROOT / directory, base_url=f"{settings.MEDIA_URL}{directory}/")
+
+
+video_storage = MediaStorage(VIDEOS_DIR)
+thumbnail_storage = MediaStorage(THUMBNAILS_DIR)
+captions_storage = MediaStorage(CAPTIONS_DIR)
 
 
 class Tag(models.Model):
@@ -107,10 +110,10 @@ class EventQuerySet(ProtectedQuerySet):
         {"slug", "status", "review_only", "visibility_version", "first_eligible_at", "publication_suppressed"}
     )
 
-    def with_card_data(self):
+    def with_card_data(self, videos="videos"):
         """Load everything ``EventSerializer`` reads so serializing a row costs no extra queries"""
         return self.select_related("creator").prefetch_related(
-            "videos",
+            videos,
             "tags",
             "playlists",
             Prefetch("eventpresenter_set", queryset=EventPresenter.objects.select_related("user")),
@@ -263,63 +266,26 @@ class VideoAsset(models.Model):
     modified = models.DateTimeField(auto_now=True)
 
     def save(self, *args, **kwargs):
-        """Override save method to extract file size, duration and thumbnail"""
-        if self.video_file:
-            super().save(*args, **kwargs)
-            self.file_size = self.video_file.size
-            video_path = self.video_file.path
+        from events.services.eligibility import save_asset
 
-            try:
-                metadata = ffmpeg.probe(video_path)
-                duration = float(metadata["format"].get("duration", 0))
-                self.duration = int(duration)  # Convert to seconds
+        save_asset(self, args, kwargs)
 
-                if not self.thumbnail:
-                    thumbnail_tmp_name = f"{os.path.splitext(os.path.basename(video_path))[0]}_thumb.jpg"
-                    thumbnail_path = os.path.join(os.path.dirname(video_path), thumbnail_tmp_name)
-
-                    # Take a frame at 20% of the video duration for the thumbnail
-                    time_offset = max(1, int(self.duration * 0.2))
-
-                    # Use ffmpeg to extract a frame as the thumbnail
-                    (
-                        ffmpeg.input(video_path, ss=time_offset)
-                        .output(thumbnail_path, vframes=1)
-                        .overwrite_output()
-                        .run(quiet=True)
-                    )
-
-                    # Save the thumbnail to the model
-                    with open(thumbnail_path, "rb") as thumb_file:
-                        self.thumbnail.save(thumbnail_tmp_name, File(thumb_file), save=False)
-
-                    # Clean up the temporary file
-                    os.remove(thumbnail_path)
-
-            except ffmpeg.Error as e:
-                logger.error("FFmpeg processing error: %s", e.stderr.decode() if hasattr(e, "stderr") else e)
-            except KeyError:
-                logger.error("Metadata does not contain 'duration'. Invalid file format.")
-            except ValueError:
-                logger.error("Invalid duration value, unable to convert to float.")
-
-            # Always UPDATE on the second save — never re-INSERT
-            super().save(update_fields=["file_size", "duration", "thumbnail"])
-        else:
-            super().save(*args, **kwargs)
+    def delete(self, *args, **kwargs):
+        result = VideoAsset.objects.filter(pk=self.pk).delete()
+        self.pk = None
+        return result
 
     @classmethod
     def create_with_status(cls, title, video_file):
-        """
-        Create an asset from an uploaded file or a storage name and mark it READY or FAILED.
+        from events.media import TranscodeError, ingest_source
 
-        save() probes the file and extracts the thumbnail synchronously, logging ffmpeg failures instead of raising,
-        which leaves the duration at 0. The status is written with update() so the file is not processed twice.
-        """
-        asset = cls.objects.create(title=title, video_file=video_file, status=cls.VideoStatus.PROCESSING)
-        asset.status = cls.VideoStatus.READY if asset.duration > 0 else cls.VideoStatus.FAILED
-        cls.objects.filter(pk=asset.pk).update(status=asset.status)
-        return asset
+        asset = cls(title=title, video_file=video_file, status=cls.VideoStatus.PROCESSING)
+        models.Model.save(asset, force_insert=True)
+        try:
+            return ingest_source(asset, asset.video_file.path)
+        except TranscodeError:
+            asset.refresh_from_db()
+            return asset
 
     def file_size_mb(self):
         """

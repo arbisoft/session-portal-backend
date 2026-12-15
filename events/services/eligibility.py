@@ -81,3 +81,53 @@ def delete_assets(queryset):
     for event in events:
         touch(event)
     return result
+
+
+@transaction.atomic
+def save_asset(asset, args, kwargs):
+    """Admin/model writes cannot certify a file or reset an epoch."""
+    from events.media import TranscodeError, ingest_source
+
+    new = asset._state.adding
+    old = None if new else VideoAsset.objects.get(pk=asset.pk)
+    upload = bool(
+        asset.video_file
+        and (not asset.video_file._committed or (old and old.video_file.name != asset.video_file.name))
+    )
+    if upload:
+        asset.status = "PROCESSING"
+        asset.playable_on_mobile = False
+    if new:
+        if asset.playable_on_mobile:
+            raise ProtectedFieldMutationError("Certify assets through audit or ingest_source")
+        models.Model.save(asset, *args, **kwargs)
+    else:
+        fields = kwargs.get("update_fields")
+        changes = {}
+        for field in (
+            "event_id",
+            "title",
+            "status",
+            "video_file",
+            "captions_file",
+            "thumbnail",
+            "duration",
+            "file_size",
+        ):
+            if fields and field not in fields and (field != "event_id" or "event" not in fields):
+                continue
+            value = getattr(asset, field)
+            if value != getattr(old, field) or not getattr(value, "_committed", True):
+                changes[field] = value
+        if upload:
+            changes.update(status="PROCESSING", playable_on_mobile=False)
+        if changes:
+            if not change_asset(asset.pk, expected={"media_version": old.media_version}, **changes):
+                raise ProtectedFieldMutationError("Stale asset")
+            asset.refresh_from_db()
+    if upload:
+        try:
+            ingest_source(asset, asset.video_file.path)
+        except TranscodeError:
+            pass
+        asset.refresh_from_db()

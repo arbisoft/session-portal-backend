@@ -138,7 +138,7 @@ class TestUploadEntryPoints:
     @pytest.mark.usefixtures('media_storage')
     def test_multipart_post_still_creates_asset(self, staff_client):
         """ The single-request upload keeps working next to the resumable flow """
-        with patch('events.models.ffmpeg', fake_ffmpeg(duration=60)):
+        with patch('events.media.ffmpeg', fake_ffmpeg(duration=60)):
             response = multipart_upload(staff_client)
 
         assert response.status_code == status.HTTP_201_CREATED
@@ -166,7 +166,7 @@ class TestUploadEntryPoints:
     def test_throttle_applies_to_json_only(self, staff_client):
         """ Multipart uploads never consume the session-creation quota that JSON requests are held to """
         with patch.object(ScopedRateThrottle, 'THROTTLE_RATES', {'upload_create': '1/min'}):
-            with patch('events.models.ffmpeg', fake_ffmpeg(duration=60)):
+            with patch('events.media.ffmpeg', fake_ffmpeg(duration=60)):
                 multipart = [multipart_upload(staff_client).status_code for _ in range(3)]
             session_creates = [start_upload(staff_client, make_video(100)).status_code for _ in range(2)]
 
@@ -382,3 +382,9 @@ class TestUnfinishedUploadList:
 
         assert len(response.data) == 4
         assert len(four_sessions) == len(one_session)
+
+
+@pytest.fixture(autouse=True)
+def mock_mp4_layout(monkeypatch):
+    """These tests use synthetic bytes and mocked probes."""
+    monkeypatch.setattr('events.media.fast_start',lambda path: True)

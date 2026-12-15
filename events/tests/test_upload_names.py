@@ -70,7 +70,7 @@ class TestRenameMediaFilesCommand:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b'data')
         asset = VideoAsset.objects.create(title='All Hands', status=VideoAsset.VideoStatus.READY)
-        VideoAsset.objects.filter(pk=asset.pk).update(**{key: value or '' for key, value in names.items()})
+        VideoAsset._base_manager.filter(pk=asset.pk).update(**{key: value or '' for key, value in names.items()})
         return asset
 
     def test_files_and_rows_get_uuid_names(self, tmp_path, monkeypatch):
@@ -169,7 +169,7 @@ class TestRenameMediaFilesCommand:
 
         def change_row_then_name(instance, filename):
             if filename == 'video_280.mp4':
-                VideoAsset.objects.filter(pk=instance.pk).update(video_file='other.mp4')
+                VideoAsset._base_manager.filter(pk=instance.pk).update(video_file='other.mp4')
             return real_name(instance, filename)
 
         output = StringIO()
