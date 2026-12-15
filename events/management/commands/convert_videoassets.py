@@ -56,10 +56,11 @@ class Command(BaseCommand):
 
     def _convert(self, asset, source: Path) -> bool:
         try:
-            ingest_source(asset, source, backfill=True)
+            updated = ingest_source(asset, source, backfill=True)
         except (TranscodeError, OSError) as error:
             logger.error("Conversion failed asset=%s", asset.pk)
             self.stdout.write(self.style.ERROR(f"#{asset.pk}: {error}"))
             return False
-        self.stdout.write(self.style.SUCCESS(f"#{asset.pk}: converted"))
+        action = "converted" if updated.video_file.name != asset.video_file.name else "certified"
+        self.stdout.write(self.style.SUCCESS(f"#{asset.pk}: {action}"))
         return True

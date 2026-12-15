@@ -120,6 +120,7 @@ def audit(asset, *, dry_run=False):
                     "status": "READY",
                     "media_version": asset.media_version,
                     "video_file": asset.video_file.name,
+                    "duration": asset.duration,
                 },
                 playable_on_mobile=passed,
             )
@@ -173,6 +174,8 @@ def ingest_source(asset, path, *, backfill=False):
     storage = asset.video_file.storage
     original = asset.video_file.name
     expected = {"video_file": original, "media_version": asset.media_version, "status": asset.status}
+    if backfill:
+        expected.update(duration=asset.duration, playable_on_mobile=asset.playable_on_mobile)
     output = source
     name = original
     details = inspect_or_fail(source, decode=True)

@@ -330,7 +330,7 @@ def run_backfill(asset):
     asset.refresh_from_db()
 
 
-@pytest.mark.parametrize("failure", ["truncated", "duration"])
+@pytest.mark.parametrize("failure", ["truncated", "duration", "zero"])
 def test_failed_audit_survives_backfill(media_storage, failure):
     """A valid codec header cannot override a short read or mismatched duration."""
     folder = media_storage / "video_file"
@@ -344,7 +344,8 @@ def test_failed_audit_survives_backfill(media_storage, failure):
         del data[len(data) * 3 // 4:]
         data[offset:offset + 4] = (len(data) - offset).to_bytes(4, "big")
         path.write_bytes(data)
-    asset = VideoAssetFactory(video_file=path.name, duration=2 if failure == "truncated" else 4)
+    expected_duration = {"truncated": 2, "duration": 4, "zero": 0}
+    asset = VideoAssetFactory(video_file=path.name, duration=expected_duration[failure])
     call_command("audit_media")
     result = MediaAudit.objects.get()
     assert result.details["compatible"] and not result.passed

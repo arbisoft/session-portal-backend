@@ -1,3 +1,4 @@
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
@@ -51,3 +52,25 @@ def test_admin_replacement_converts_after_commit(media_storage):
         converter.assert_called_once()
     asset.refresh_from_db()
     assert asset.status == "READY" and asset.playable_on_mobile
+
+
+@pytest.mark.django_db
+def test_short_conversion_is_not_certified(media_storage):
+    """A readable output that lost part of the input must still fail certification."""
+    folder = media_storage / "video_file"
+    folder.mkdir()
+    source = encode(folder / "long.avi", "-c:v", "mpeg4", "-c:a", "libmp3lame")
+    asset = VideoAssetFactory(video_file=source.name, status="PROCESSING")
+
+    def replace_with_shorter_file(_source, output):
+        subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-i", str(source), "-t", "1", "-c:v", "libx264",
+             "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(output)],
+            check=True,
+        )
+
+    with patch("events.media.make_web_playable", side_effect=replace_with_shorter_file):
+        normalise_upload(asset.pk)
+    asset.refresh_from_db()
+    assert not asset.playable_on_mobile and asset.status == "FAILED"
+    assert asset.video_file.name == source.name and list(folder.iterdir()) == [source]
