@@ -532,11 +532,12 @@ def _discard_failed_asset(asset: VideoAsset) -> None:
 
 
 @contextmanager
-def conversion_claim(path: Path | str | None) -> Iterator[bool]:
+def conversion_claim(path: Path | str | None, *, allow_unreadable: bool = False) -> Iterator[bool]:
     """Share a nonblocking file lock between conversion workers and timeout sweeps.
 
     Process exit releases the lock even on worker loss. A missing source has no live conversion to protect,
     so the caller can still settle an incomplete upload or resume from an already promoted file.
+    Only the stale asset sweep may settle other open failures after the retry window.
     """
     if not path:
         yield True
@@ -545,8 +546,9 @@ def conversion_claim(path: Path | str | None) -> Iterator[bool]:
         claimed = True
         try:
             handle = stack.enter_context(open(path, "rb"))
-        except FileNotFoundError:
-            pass
+        except OSError as error:
+            if not allow_unreadable and not isinstance(error, FileNotFoundError):
+                raise
         else:
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)

@@ -222,3 +222,19 @@ def test_sweep_rechecks_stale_snapshot(settings):
         assert fail_stale_uploads() == 0
     asset.refresh_from_db()
     assert asset.status == "PROCESSING" and asset.video_file.name == "new.mp4"
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("media_storage")
+@pytest.mark.parametrize("error", [PermissionError, OSError])
+def test_sweep_settles_unreadable_source(settings, error):
+    """An open failure is retryable until the worker's stale deadline."""
+    asset = VideoAssetFactory(video_file=SimpleUploadedFile("source.mp4", b"video"))
+    with patch("events.v1.uploads.open", side_effect=error) as attempt:
+        assert normalise_upload.apply(args=[asset.pk]).failed()
+        assert attempt.call_count == 4
+        assert fail_stale_uploads() == 0
+        age_upload(asset, settings)
+        assert fail_stale_uploads() == 1
+    asset.refresh_from_db()
+    assert asset.status == "FAILED"

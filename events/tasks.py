@@ -186,7 +186,8 @@ def fail_stale_uploads() -> int:
             "conversion_started_at": asset.conversion_started_at,
         }
         try:
-            with conversion_claim(asset.video_file.path if asset.video_file else None) as claimed:
+            path = asset.video_file.path if asset.video_file else None
+            with conversion_claim(path, allow_unreadable=True) as claimed:
                 if claimed and change_asset(asset.pk, expected=expected, status="FAILED"):
                     logger.warning("Stale upload failed asset=%s", asset.pk)
                     failed += 1
