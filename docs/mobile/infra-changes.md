@@ -1,5 +1,7 @@
 # Mobile backend cutover
 
+**Release blocked** pending the [paired session-portal-internal change](session-portal-internal-be-0.md) for BE-0.7, BE-0.10 and BE-0.13. Keep BE-0 open until that change merges and its acceptance checks pass.
+
 Apply in the infrastructure repository through its normal review process. These are BE-0 excerpts. Production A remains VPN-only. Review runs on a separate registrable domain, VM, network and data plane, with no production credentials or VPN routes. Never enable a public staff include based on this document. Review has synthetic review_only rows only, no production data imports, Google, web frontend, staff login or remote notification providers.
 
 ## Google binding gate
