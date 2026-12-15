@@ -313,6 +313,13 @@ if REVIEW_ENVIRONMENT:
     SENTRY_ENVIRONMENT = 'review'
     DEBUG = False
 
+# The HTTPS deployments supply DJANGO_ALLOWED_HOSTS to their local.py override.
+if not DEBUG and os.getenv("DJANGO_ALLOWED_HOSTS"):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SECURE_HSTS_SECONDS = 300
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+
 PUBLIC_API_ORIGIN = os.getenv('PUBLIC_API_ORIGIN', 'https://review-sessions.arbisoft.dev' if REVIEW_ENVIRONMENT
                               else 'https://sessions.arbisoft.com').rstrip('/')
 MOBILE_JWT_ISSUER = PUBLIC_API_ORIGIN

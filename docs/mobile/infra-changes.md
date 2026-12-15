@@ -19,6 +19,7 @@ Use these Ansible variables for the backend service, workers and single schedule
 ```yaml
 asp_environment:
   DJANGO_DEBUG: "false"
+  DJANGO_ALLOWED_HOSTS: "{{ asp_hostname }}"
   DJANGO_SECRET_KEY: "{{ vault_asp_django_key }}"
   DB_NAME: "{{ asp_db_name }}"
   REDIS_CACHE_URL: redis://127.0.0.1:6379/1
@@ -40,7 +41,7 @@ asp_environment:
   GUNICORN_CMD_ARGS: "--access-logfile - --access-logformat '%(m)s %(s)s %(D)s'"
 ```
 
-Set ALLOWED_HOSTS to the exact hostnames in the deployment settings. The local override must keep the base logging filters, cache, middleware, beat schedule and DRF settings. Set SECURE_PROXY_SSL_HEADER only behind a proxy that overwrites the scheme. Run these Compose services using the existing backend image and the same environment and mounts as web. Render the environment as a YAML mapping using Ansible to_nice_yaml before deployment.
+Set ALLOWED_HOSTS to the exact hostnames in the deployment settings. The local override must keep the base logging filters, cache, middleware, beat schedule and DRF settings. With debug off, DJANGO_ALLOWED_HOSTS enables Secure Django session and CSRF cookies, a five-minute HSTS policy and SECURE_PROXY_SSL_HEADER. Restrict gunicorn to trusted upstreams that overwrite X-Forwarded-Proto. Keep the web access and __Host-access cookie transition in the frontend. Run these Compose services using the existing backend image and the same environment and mounts as web. Render the environment as a YAML mapping using Ansible to_nice_yaml before deployment.
 
 ```yaml
 x-backend: &backend
@@ -114,10 +115,10 @@ error_log syslog:server=unix:/run/nginx-error/error.sock,tag=nginx,nohostname wa
 upstream asp_backend { server 127.0.0.1:8000; }
 ```
 
-Use the following security_headers.conf. Preserve the approved staff frontend CSP for Next locations with its required script nonces. Apply the restrictive policy below on the API and media.
+When nginx takes over HSTS, hide the upstream header in the TLS server and start with the same five-minute policy. Increase the lifetime after validating HTTPS across the host. Use the following security_headers.conf. Preserve the approved staff frontend CSP for Next locations with its required script nonces. Apply the restrictive policy below on the API and media.
 
 ```nginx
-add_header Strict-Transport-Security "max-age=31536000" always;
+add_header Strict-Transport-Security "max-age=300" always;
 add_header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'" always;
 add_header X-Frame-Options DENY always;
 add_header X-Content-Type-Options nosniff always;
@@ -136,6 +137,7 @@ A rewrite-phase return can bypass access-phase allow directives. On A, enforce V
 
 ```nginx
 http2 on;
+proxy_hide_header Strict-Transport-Security;
 include security_headers.conf;
 if ($unsafe_path) { return 404; }
 {% if not asp_review %}
