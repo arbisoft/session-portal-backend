@@ -102,3 +102,10 @@ def session_for(request):
         assert response.status_code == 201, response.data
         return UploadSession.objects.get(pk=response.data['id'])
     return create
+
+
+@pytest.fixture
+def mock_mp4_layout(monkeypatch):
+    """These tests use synthetic bytes and mocked probes."""
+    monkeypatch.setattr('events.media.fast_start', lambda path: True)
+    monkeypatch.setattr('events.media.readable', lambda path: True)

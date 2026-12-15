@@ -127,7 +127,10 @@ def normalise_asset(pk):
     """Recheck historical eligibility after waiting on the media queue."""
     asset = VideoAsset.objects.filter(pk=pk, status="READY", playable_on_mobile=False).first()
     if asset and asset.video_file:
-        ingest_source(asset, asset.video_file.path, backfill=True)
+        try:
+            ingest_source(asset, asset.video_file.path, backfill=True)
+        except TranscodeError:
+            logging.getLogger("asp_api").warning("Backfill certification failed or superseded asset=%s", pk)
 
 
 @shared_task

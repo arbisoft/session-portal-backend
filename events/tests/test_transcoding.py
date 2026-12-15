@@ -558,9 +558,12 @@ class TestConvertAssetChangedMidway:
     """ An asset edited or deleted while its video converts keeps the original and loses the new file """
 
     @pytest.fixture(autouse=True)
-    def storage(self, media_storage, django_capture_on_commit_callbacks):  # pylint: disable=unused-argument
+    def storage(self, django_capture_on_commit_callbacks, monkeypatch):
         """ Keep stored videos in a temporary directory """
         self.callbacks = django_capture_on_commit_callbacks  # pylint: disable=attribute-defined-outside-init
+        monkeypatch.setattr('events.media.inspect_or_fail', lambda *args, **kwargs: {
+            'compatible': False, 'readable': True, 'duration': 2,
+        })
 
     @staticmethod
     def change_row(pk, how):

@@ -18,10 +18,11 @@ from django.db.migrations.state import ProjectState
 from django.utils import timezone
 
 from events.factories import EventFactory, TagFactory, UserFactory, VideoAssetFactory
-from events.models import Event, EventSlugAlias, MediaAudit, PublicationCandidate, VideoAsset
+from events.models import DownloadLicense, Event, EventSlugAlias, MediaAudit, PublicationCandidate, VideoAsset
 from events.queries import ProtectedFieldMutationError
 from events.services.eligibility import change_asset
 from events.slugs import rename_event
+from events.tasks import normalise_asset
 from events.tests.test_transcoding import encode
 from events.tests.test_video_stream import attach_file, body
 from users.models import DeviceSession, MobileAppConfig, Notification
@@ -317,3 +318,56 @@ def test_catalog_response_contract(catalog):
         assert response.status_code == 200
         expected = operation["responses"]["200"]["content"]["application/json"]["schema"]
         Draft4Validator({**expected, "components": schema["components"]}).validate(response.json())
+
+
+def run_backfill(asset):
+    """Execute the job issued by the real batch command without an external broker."""
+    with patch.object(normalise_asset, "apply_async") as dispatch:
+        call_command("backfill_normalise", "--sleep", "0")
+        dispatch.assert_called_once_with(args=[asset.pk], queue="media")
+        normalise_asset(*dispatch.call_args.kwargs["args"])
+    asset.refresh_from_db()
+
+
+@pytest.mark.parametrize("failure", ["truncated", "duration"])
+def test_failed_audit_survives_backfill(media_storage, failure):
+    """A valid codec header cannot override a short read or mismatched duration."""
+    folder = media_storage / "video_file"
+    folder.mkdir()
+    path = encode(
+        folder / "legacy.mp4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart"
+    )
+    if failure == "truncated":
+        data = bytearray(path.read_bytes())
+        offset = data.index(b"mdat") - 4
+        del data[len(data) * 3 // 4:]
+        data[offset:offset + 4] = (len(data) - offset).to_bytes(4, "big")
+        path.write_bytes(data)
+    asset = VideoAssetFactory(video_file=path.name, duration=2 if failure == "truncated" else 4)
+    call_command("audit_media")
+    result = MediaAudit.objects.get()
+    assert result.details["compatible"] and not result.passed
+    if failure == "truncated":
+        assert not result.details["readable"]
+    run_backfill(asset)
+    assert not asset.playable_on_mobile and asset.status == "READY"
+
+
+def test_unchanged_history_keeps_license(catalog):
+    """Certifying the same source preserves the version and live offline rights."""
+    _, asset = catalog
+    encode(
+        Path(asset.video_file.path), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart"
+    )
+    asset = change_asset(asset.pk, playable_on_mobile=False, duration=2)
+    family = DeviceSession.objects.get()
+    version = asset.media_version
+    license_row = DownloadLicense.objects.create(
+        user=family.user, session=family, transfer_id=uuid.uuid4(), video_asset=asset, event_id=asset.event_id,
+        association_id=asset.association_id, media_version=version, validated_visibility_version=1,
+        offline_valid_until=family.refresh_expires_at,
+    )
+    run_backfill(asset)
+    license_row.refresh_from_db()
+    assert asset.playable_on_mobile and asset.media_version == version
+    assert license_row.revision == 1 and not license_row.revoked_at

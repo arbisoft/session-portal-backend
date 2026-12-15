@@ -279,19 +279,6 @@ class VideoAsset(models.Model):
         self.pk = None
         return result
 
-    @classmethod
-    def create_with_status(cls, title, video_file):
-        """Persist the upload as processing before attempting normalization."""
-        from events.media import TranscodeError, ingest_source  # pylint: disable=import-outside-toplevel,cyclic-import
-
-        asset = cls(title=title, video_file=video_file, status=cls.VideoStatus.PROCESSING)
-        models.Model.save(asset, force_insert=True)
-        try:
-            return ingest_source(asset, asset.video_file.path)
-        except TranscodeError:
-            asset.refresh_from_db()
-            return asset
-
     def file_size_mb(self):
         """
         Returns the file size in MB, formatted to two decimal places.

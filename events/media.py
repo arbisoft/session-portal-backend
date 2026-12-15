@@ -42,6 +42,18 @@ def fast_start(path):
     return False
 
 
+def readable(path):
+    """Decode all frames, failing on the first media error."""
+    result = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path), "-f", "null", "-"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=settings.VIDEO_TRANSCODE_TIMEOUT_SECONDS,
+        check=False,
+    )
+    return result.returncode == 0
+
+
 def inspect_media(path, *, decode=False):
     """Check codecs and MP4 layout, optionally decoding the entire source for an audit."""
     metadata = ffmpeg.probe(str(path))
@@ -57,14 +69,7 @@ def inspect_media(path, *, decode=False):
         "duration": int(float(info["duration"])),
     }
     if decode:
-        result = subprocess.run(
-            ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path), "-f", "null", "-"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=settings.VIDEO_TRANSCODE_TIMEOUT_SECONDS,
-            check=False,
-        )
-        details["readable"] = result.returncode == 0
+        details["readable"] = readable(path)
     details["compatible"] = bool(
         path.suffix.lower() == ".mp4"
         and "mp4" in info["format_name"].split(",")
@@ -96,12 +101,17 @@ def inspect_or_fail(path, **kwargs):
         return {"compatible": False, "error": type(exc).__name__}
 
 
+def certified(details, duration):
+    """Apply the same full-read and duration requirements to audit and ingestion."""
+    return details["compatible"] and details["readable"] and details["duration"] == duration
+
+
 def audit(asset, *, dry_run=False):
     """Record the inspection only if the source is still current."""
     details = (
         inspect_or_fail(Path(asset.video_file.path), decode=True) if asset.video_file else {"compatible": False}
     )
-    passed = details["compatible"] and details["readable"] and details["duration"] == asset.duration
+    passed = certified(details, asset.duration)
     if not dry_run:
         with transaction.atomic():
             current = change_asset(
@@ -142,49 +152,55 @@ def discard(asset, path):
         logger.exception("convert_videoassets_discard_failed asset=%s", asset.pk)
 
 
+def ready_fields(asset, path, details, duration, *, backfill=False):
+    """Prepare metadata outside the settlement transaction."""
+    if not certified(details, duration):
+        raise TranscodeError("Video certification failed")
+    changes = {
+        "duration": duration,
+        "file_size": path.stat().st_size,
+        "status": "READY",
+        "playable_on_mobile": True,
+    }
+    if not backfill:
+        changes["thumbnail"] = thumbnail(asset, path, duration)
+    return changes
+
+
 def ingest_source(asset, path, *, backfill=False):
-    """Use a fresh output name for replacements and never overwrite a concurrent edit."""
+    """Convert if needed, then settle only the exact source and state inspected."""
     source = Path(path)
     storage = asset.video_file.storage
     original = asset.video_file.name
     expected = {"video_file": original, "media_version": asset.media_version, "status": asset.status}
     output = source
-    details = inspect_or_fail(source)
-    if not details["compatible"]:
-        name = storage.get_available_name(str(Path(original).with_suffix(".mp4")))
-        output = Path(storage.path(name))
-        try:
+    name = original
+    details = inspect_or_fail(source, decode=True)
+    duration = details.get("duration")
+    try:
+        if not details.get("readable"):
+            raise TranscodeError("Source is unreadable")
+        if backfill and asset.duration and asset.duration != duration:
+            raise TranscodeError("Source duration changed")
+        if not details["compatible"]:
+            name = storage.get_available_name(str(Path(original).with_suffix(".mp4")))
+            output = Path(storage.path(name))
             make_web_playable(source, output)
             if not VideoAsset.objects.filter(pk=asset.pk, **expected).exists():
-                discard(asset, output)
-                raise VideoAsset.DoesNotExist
-            details = inspect_or_fail(output)
-        except VideoAsset.DoesNotExist as exc:
-            raise TranscodeError("Asset changed during conversion") from exc
-        except TranscodeError:
-            details = {"compatible": False}
-    if not details["compatible"]:
+                raise TranscodeError("Asset changed during conversion")
+            details = inspect_or_fail(output, decode=True)
+        changes = ready_fields(asset, output, details, duration, backfill=backfill)
+        if name != original:
+            changes["video_file"] = name
+        updated = change_asset(asset.pk, expected=expected, **changes)
+        if not updated:
+            raise TranscodeError("Asset changed during conversion")
+    except TranscodeError:
         if output != source:
             discard(asset, output)
         if not backfill:
             change_asset(asset.pk, expected=expected, status="FAILED")
-        raise TranscodeError("Video normalization failed")
-    duration = details["duration"]
-    name = original if output == source else str(output.relative_to(storage.location))
-    changes = {
-        "video_file": name,
-        "duration": duration,
-        "file_size": output.stat().st_size,
-        "status": "READY",
-        "playable_on_mobile": True,
-    }
-    if not backfill:
-        changes["thumbnail"] = thumbnail(asset, output, duration)
-    updated = change_asset(asset.pk, expected=expected, **changes)
-    if not updated:
-        if output != source:
-            discard(asset, output)
-        raise TranscodeError("Asset changed during conversion")
+        raise
     if output != source and not VideoAsset.objects.filter(video_file=original).exists():
         transaction.on_commit(lambda: discard(asset, source))
     return updated

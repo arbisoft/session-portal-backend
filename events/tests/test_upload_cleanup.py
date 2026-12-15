@@ -21,6 +21,8 @@ from events.v1 import uploads
 from events.v1.transcoding import TranscodeError, partial_output_path
 from events.v1.uploads import cleanup_sessions, finalize_session, part_path
 
+pytestmark = pytest.mark.usefixtures("mock_mp4_layout")
+
 
 @pytest.mark.django_db
 class TestUploadCleanup:
@@ -345,17 +347,19 @@ class TestFinalizationFileCleanup:
     def test_discarded_files_are_removed_after_commit(
         self, staff_client, session_for, media_storage, django_capture_on_commit_callbacks
     ):
-        """ The asset row goes at once, its video and thumbnail only once the transaction has committed """
+        """ A lost race after inspection removes the promoted file and generated thumbnail only at commit """
         session = self.finished_session(staff_client, session_for, make_video(500))
         video = media_storage / 'video_file' / f'{session.id}.mp4'
 
-        def fail_after_thumbnail(session, storage_name):
-            asset = VideoAsset.create_with_status(session.filename, storage_name)
-            asset.status = VideoAsset.VideoStatus.FAILED
-            return asset
+        inspect = uploads._inspect_promoted
+
+        def fail_after_thumbnail(session):
+            fields = inspect(session)
+            UploadSession.objects.filter(pk=session.pk).update(status=UploadSession.UploadStatus.FAILED)
+            return fields
 
         with patch('events.media.ffmpeg', fake_ffmpeg(90)), \
-                patch.object(uploads, '_create_asset', fail_after_thumbnail), \
+                patch.object(uploads, '_inspect_promoted', fail_after_thumbnail), \
                 django_capture_on_commit_callbacks() as callbacks:
             result = finalize_session(session.id)
 
@@ -621,9 +625,3 @@ class TestFinalizationHoldsNoTransaction:
         assert seen == {'connection_closed': True}
         assert result.status == UploadSession.UploadStatus.COMPLETED
         assert VideoAsset.objects.filter(pk=result.video_asset_id).exists()
-
-
-@pytest.fixture(autouse=True)
-def mock_mp4_layout(monkeypatch):
-    """These tests use synthetic bytes and mocked probes."""
-    monkeypatch.setattr('events.media.fast_start', lambda path: True)

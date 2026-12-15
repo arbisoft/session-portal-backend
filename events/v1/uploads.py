@@ -35,7 +35,9 @@ from django.db.models import F, QuerySet, Sum
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
+from events.media import inspect_or_fail, ready_fields
 from events.models import UploadSession, VideoAsset
+from events.services.eligibility import change_asset
 from events.v1.transcoding import TranscodeError, make_web_playable, partial_output_path
 
 logger = logging.getLogger("asp_api")
@@ -587,24 +589,27 @@ def _prepare_video(session: UploadSession) -> str:
     return ""
 
 
-def _create_asset(session: UploadSession, storage_name: str) -> VideoAsset:
-    """ Create the asset for a converted file: READY once a duration was found, otherwise FAILED """
-    return VideoAsset.create_with_status(os.path.splitext(session.filename)[0][:255], storage_name)
+def _inspect_promoted(session: UploadSession) -> dict:
+    """Decode the promoted file and extract its poster before locking the session."""
+    asset = VideoAsset(video_file=final_storage_name(session))
+    path = Path(asset.video_file.path)
+    details = inspect_or_fail(path, decode=True)
+    return ready_fields(asset, path, details, details.get("duration"))
 
 
-def _register_asset(session: UploadSession) -> str:
-    """ Create the asset for the converted file and complete the session. Returns an error code or "" """
-    asset = _create_asset(session, final_storage_name(session))
-    if asset.status != VideoAsset.VideoStatus.READY:
-        _discard_failed_asset(asset)
-        return PROCESSING_FAILED_ERROR
-    session.video_asset = asset
+def _register_asset(session: UploadSession, fields: dict) -> None:
+    """Create the certified asset and complete the upload in one transaction."""
+    asset = VideoAsset.objects.create(
+        title=os.path.splitext(session.filename)[0][:255],
+        video_file=final_storage_name(session),
+        status=VideoAsset.VideoStatus.PROCESSING,
+    )
+    session.video_asset = change_asset(asset.pk, **fields)
     session.status = UploadSession.UploadStatus.COMPLETED
     session.save(update_fields=["video_asset", "status", "modified"])
-    return ""
 
 
-def _settle_finalization(session_id: UUID, failure: str) -> Optional[UploadSession]:
+def _settle_finalization(session_id: UUID, failure: str, fields: dict) -> Optional[UploadSession]:
     """
     Record the outcome of a conversion in one short transaction, after checking the session still waits for it.
 
@@ -613,16 +618,18 @@ def _settle_finalization(session_id: UUID, failure: str) -> Optional[UploadSessi
     """
     with transaction.atomic():
         session = UploadSession.objects.select_for_update().filter(pk=session_id).first()
-        if session is None:
-            return None
-        if session.status != UploadSession.UploadStatus.FINALIZING:
-            if session.status != UploadSession.UploadStatus.COMPLETED:
+        if session is None or session.status != UploadSession.UploadStatus.FINALIZING:
+            if fields.get("thumbnail"):
+                transaction.on_commit(partial(_remove_thumbnail, fields["thumbnail"]))
+            if session and session.status != UploadSession.UploadStatus.COMPLETED:
                 transaction.on_commit(partial(_remove_promoted_file, session))
             return session
 
-        failure = failure or _register_asset(session)
         if failure:
+            transaction.on_commit(partial(_remove_promoted_file, session))
             _fail_session(session, failure)
+        else:
+            _register_asset(session, fields)
     return session
 
 
@@ -646,7 +653,13 @@ def finalize_session(session_id: UUID) -> Optional[UploadSession]:
             return None
         _release_idle_connection()
         failure = _prepare_video(session)
-        settled = _settle_finalization(session.id, failure)
+        fields = {}
+        if not failure:
+            try:
+                fields = _inspect_promoted(session)
+            except TranscodeError:
+                failure = PROCESSING_FAILED_ERROR
+        settled = _settle_finalization(session.id, failure, fields)
 
     if settled is not None:
         logger.info("upload_session_finalized session=%s result=%s", settled.id, settled.status)

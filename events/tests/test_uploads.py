@@ -39,6 +39,8 @@ from events.v1.uploads import (
 KIB = 1024
 UPLOADING = UploadSession.UploadStatus.UPLOADING
 
+pytestmark = pytest.mark.usefixtures("mock_mp4_layout")
+
 
 def make_video(size):
     """ Deterministic bytes that start with a valid MP4 signature """
@@ -970,9 +972,3 @@ class TestUploadHelpers:
     def test_signature_matches_extension(self, header, extension, valid):
         """ Container magic bytes must agree with the claimed type """
         assert has_valid_signature(header, extension) is valid
-
-
-@pytest.fixture(autouse=True)
-def mock_mp4_layout(monkeypatch):
-    """These tests use synthetic bytes and mocked probes."""
-    monkeypatch.setattr('events.media.fast_start', lambda path: True)

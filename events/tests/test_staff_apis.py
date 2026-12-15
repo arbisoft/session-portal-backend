@@ -20,6 +20,8 @@ from events.tasks import normalise_upload
 from events.tests.test_apis import make_playable
 from events.v1.serializers import EVENT_DESCRIPTION_MAX_LENGTH, EventCreateSerializer
 
+pytestmark = pytest.mark.usefixtures("mock_mp4_layout")
+
 
 def fake_ffmpeg(duration):
     """ Build a stand-in for the ffmpeg module that probes a video of the given duration """
@@ -251,18 +253,24 @@ class TestVideoAssetCreateAPI:
 
 @pytest.mark.django_db
 @pytest.mark.usefixtures('media_storage')
-class TestVideoAssetCreateWithStatus:
-    """ Test cases for VideoAsset.create_with_status """
+class TestVideoAssetWorker:
+    """ Test settlement of a newly uploaded asset """
 
     @staticmethod
     def video():
         """ Build a small uploaded mp4 file """
         return SimpleUploadedFile('session.mp4', b'fake video content', content_type='video/mp4')
 
+    def process_video(self):
+        """Run the queued job explicitly against the saved upload."""
+        asset = VideoAsset.objects.create(title='Talk', video_file=self.video(), status='PROCESSING')
+        normalise_upload(asset.pk)
+        return VideoAsset.objects.get(pk=asset.pk)
+
     def test_positive_duration_is_ready(self):
         """ A probed duration marks the asset READY, in memory and in the database """
         with patch('events.media.ffmpeg', fake_ffmpeg(duration=125.4)):
-            asset = VideoAsset.create_with_status('Talk', self.video())
+            asset = self.process_video()
 
         assert asset.status == VideoAsset.VideoStatus.READY
         assert asset.duration == 125
@@ -273,7 +281,7 @@ class TestVideoAssetCreateWithStatus:
     def test_zero_duration_is_failed(self):
         """ A file that probes to zero seconds is marked FAILED, in memory and in the database """
         with patch('events.media.ffmpeg', fake_ffmpeg(duration=0)):
-            asset = VideoAsset.create_with_status('Talk', self.video())
+            asset = self.process_video()
 
         assert asset.status == VideoAsset.VideoStatus.FAILED
         asset.refresh_from_db()
@@ -285,7 +293,7 @@ class TestVideoAssetCreateWithStatus:
         broken.probe.side_effect = ffmpeg.Error('ffprobe', b'', b'invalid data')
 
         with patch('events.media.ffmpeg', broken):
-            asset = VideoAsset.create_with_status('Talk', self.video())
+            asset = self.process_video()
 
         assert asset.duration == 0
         assert VideoAsset.objects.get(pk=asset.pk).status == VideoAsset.VideoStatus.FAILED
@@ -295,7 +303,7 @@ class TestVideoAssetCreateWithStatus:
         ffmpeg_mock = fake_ffmpeg(duration=60)
 
         with patch('events.media.ffmpeg', ffmpeg_mock):
-            VideoAsset.create_with_status('Talk', self.video())
+            self.process_video()
 
         assert ffmpeg_mock.probe.call_count == 1
 
@@ -635,9 +643,3 @@ class TestOpenAPISchema:
         assert properties['video_duration']['nullable'] is True
         assert properties['video_file']['type'] == 'string'
         assert properties['thumbnail']['type'] == 'string'
-
-
-@pytest.fixture(autouse=True)
-def mock_mp4_layout(monkeypatch):
-    """These tests use synthetic bytes and mocked probes."""
-    monkeypatch.setattr('events.media.fast_start', lambda path: True)

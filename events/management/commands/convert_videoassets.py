@@ -39,9 +39,10 @@ class Command(BaseCommand):
                 self.stdout.write(self.style.WARNING(f"#{asset.pk} {asset.title}: file is missing, skipped"))
                 failed += 1
             elif inspect_or_fail(source)["compatible"]:
-                if not options["dry_run"] and not asset.playable_on_mobile:
-                    ingest_source(asset, source, backfill=True)
-                skipped += 1
+                if options["dry_run"] or asset.playable_on_mobile or self._convert(asset, source):
+                    skipped += 1
+                else:
+                    failed += 1
             elif options["dry_run"]:
                 self.stdout.write(f"#{asset.pk} {asset.title}: would convert {source.name}")
                 converted += 1
