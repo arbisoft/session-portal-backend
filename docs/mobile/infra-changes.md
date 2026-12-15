@@ -2,7 +2,7 @@
 
 **Release blocked** pending the [paired session-portal-internal change](session-portal-internal-be-0.md) for BE-0.7, BE-0.10 and BE-0.13. Keep BE-0 open until that change merges and its acceptance checks pass.
 
-Apply in the infrastructure repository through its normal review process. These are BE-0 excerpts. Production A remains VPN-only. Review runs on a separate registrable domain, VM, network and data plane, with no production credentials or VPN routes. Never enable a public staff include based on this document. Review has synthetic review_only rows only, no production data imports, Google, web frontend, staff login or remote notification providers.
+Apply in the infrastructure repository through its normal review process. These excerpts include engagement routes. Production A remains VPN-only. Review runs on a separate registrable domain, VM, network and data plane, with no production credentials or VPN routes. Never enable a public staff include based on this document. Review has synthetic review_only rows only, no production data imports, Google, web frontend, staff login or remote notification providers.
 
 ## Google binding gate
 
@@ -74,7 +74,7 @@ Keep the default celery queue worker for the heartbeat, cleanup and ordinary job
 
 ## nginx
 
-Mount the media volume read-only at the same absolute ASPB_HOST_MEDIA_ROOT path inside nginx. Bind /run/nginx-error:/run/nginx-error in the nginx container volumes. Start the restricted Unix datagram sink before nginx. Keep this http-context configuration in the generated include. The external manifest contains only the BE-0 review routes. Expand it with each subsequent approved release. Do not use a broad /api/v1/ allow rule.
+Mount the media volume read-only at the same absolute ASPB_HOST_MEDIA_ROOT path inside nginx. Bind /run/nginx-error:/run/nginx-error in the nginx container volumes. Start the restricted Unix datagram sink before nginx. Keep this http-context configuration in the generated include. The external manifest includes the BE-0 and engagement review routes. Expand it with each subsequent approved release. Do not use a broad /api/v1/ allow rule.
 
 ```nginx
 map $request_uri $route_id {
@@ -87,6 +87,15 @@ map $request_uri $route_id {
     ~^/api/v1/users/logout/([?]|$) logout;
     ~^/api/v1/users/logout/revoke/([?]|$) revoke;
     ~^/api/v1/users/me/([?]|$) profile;
+    ~^/api/v1/me/devices/([?]|$) devices;
+    ~^/api/v1/me/devices/[-a-f0-9]+/([?]|$) registration;
+    ~^/api/v1/me/devices/[-a-f0-9]+/push/([?]|$) withdraw;
+    ~^/api/v1/me/devices/([-a-f0-9]+/revoke|revoke-others)/([?]|$) remote_logout;
+    ~^/api/v1/me/follows/([?]|$) follows;
+    ~^/api/v1/me/follows/(tag|playlist|presenter)/[0-9]+/([?]|$) follow;
+    ~^/api/v1/me/notifications/([-a-f0-9]+/)?([?]|$) inbox;
+    ~^/api/v1/me/notifications/read/([?]|$) mark_read;
+    ~^/api/v1/me/notification-settings/([?]|$) preferences;
     ~^/api/v1/events/all/([?]|$) events;
     ~^/api/v1/events/tags/([?]|$) tags;
     ~^/api/v1/events/playlists/([?]|$) playlists;
@@ -101,7 +110,11 @@ map $request_uri $route_id {
 map "$request_method:$route_id" $review_ok {
     default 0;
     ~^GET:(config|profile|events|tags|playlists|recommendations|detail|playback)$ 1;
-    ~^POST:(review_login|refresh|logout|revoke|view)$ 1;
+    ~^POST:(review_login|refresh|logout|revoke|view|remote_logout|mark_read)$ 1;
+    ~^GET:(devices|registration|follows|inbox|preferences)$ 1;
+    ~^PUT:(registration|follow)$ 1;
+    ~^DELETE:withdraw$ 1;
+    ~^PATCH:preferences$ 1;
     ~^(GET|HEAD|OPTIONS):(stream|caption|thumbnail)$ 1;
 }
 map $request_uri $unsafe_path {
@@ -280,3 +293,19 @@ location = /.well-known/{{ name }} {
 4. Start with Django mode and VPN-only thumbnail and caption aliases. Test old and Phase 1 web builds against both nginx and direct server upstream. Check login, cards, search, posters, actual VTT cue rendering, HEAD, seek, If-Range and If-Match. Enable acceleration and remove only the raw video alias after both upstream paths pass. The client must never see a loopback or doubled origin.
 5. Enable protected poster and caption URLs only after M2 variants and VTT conversions exist. Repeat the matrix before removing the bridge. Roll back to Django serving with the last compatible web build and keep removed aliases closed.
 6. Before public review verify the rendered config with nginx -t, method-by-method outside-VPN positive and negative requests, traversal, credentials, HSTS, log sentinel leakage including search, Referer, failures and internal redirects, synthetic-only visibility, rotation and session caps. Require a security review and repeat after rollout or rollback. Review rollback stays isolated. Universal Links association files remain disabled in mode A.
+
+## Engagement workers
+
+Apply migrations before enabling the push worker. Run one beat scheduler and keep both the default and push queues
+consumed. The push queue handles publication, repair, alerts and best-effort background revocation. Monitor the
+oldest due delivery, repeated lease expiry, permanent provider failures and queue backlog. A worker crash after
+provider acceptance can repeat an OS alert. The inbox item ID and provider collapse key remain stable.
+
+Set `ORIGIN_ID=staff-prod` on production and `ORIGIN_ID=staff-staging` on staging. Delivery requires
+`PUSH_DELIVERY_ENABLED=1`. Mount the staff deployment's APNs signing key and Firebase service account from the
+secret store at `APNS_KEY_FILE` and `FCM_SERVICE_ACCOUNT_FILE`. Set `APNS_KEY_ID`, `APNS_TEAM_ID` and
+`APNS_TOPIC` for the matching signing identity. The API and worker must share `MOBILE_REPLAY_KEY` for encrypted
+revoke messages. Review forces the review origin and disables both transports. Keep all provider keys off that host.
+
+Enable the existing `follows` config flag for client rollout. Staff can select a visible event and use
+**Send test notification to me** in admin to test a personal inbox and registered device. No other recipient is added.
