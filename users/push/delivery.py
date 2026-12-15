@@ -99,11 +99,12 @@ def allowed(row, prefs, now):
         or not visible_events_for(family.user, client="mobile").filter(pk=notice.event_id).exists()
     ):
         return False
-    if notice.dispatch_id and notice.dispatch.review_only != settings.REVIEW_ENVIRONMENT:
+    if not notice.dispatch_id:
+        return family.user.is_staff and notice.type == "new_session"
+    if notice.dispatch.review_only != settings.REVIEW_ENVIRONMENT:
         return False
     return prefs.new_sessions or (
         prefs.followed
-        and notice.dispatch_id
         and matched_follows(notice.dispatch.targets).filter(user_id=family.user_id).exists()
     )
 

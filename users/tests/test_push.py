@@ -470,3 +470,21 @@ def test_admin_publication_and_personal_test(client):
         },
     )
     assert Notification.objects.get().user == staff
+
+
+def test_personal_push_ignores_categories(mobile, isolated):
+    """Staff can test a device with categories disabled, subject to OS permission."""
+    phone = mobile()
+    user = phone.family.user
+    user.is_staff = True
+    user.save(update_fields=["is_staff"])
+    phone.put()
+    NotificationPreference.objects.create(user=user, new_sessions=False, followed=False)
+    event = publish()
+    assert publication.send_test(user, event)
+    isolated.drain()
+    assert PushDelivery.objects.get().state == "accepted"
+    assert publication.send_test(user, event)
+    phone.put(phone.intent(notifications_enabled=False))
+    isolated.drain()
+    assert len(isolated.messages) == 1 and PushDelivery.objects.filter(state="skipped").count() == 1
