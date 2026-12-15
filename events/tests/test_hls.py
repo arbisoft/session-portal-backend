@@ -13,6 +13,7 @@ from rest_framework.test import APIClient
 from django.core.files.storage import FileSystemStorage
 from django.utils import timezone
 
+from events.factories import EventFactory, VideoAssetFactory
 from events.models import HlsPackage, VideoAsset
 from events.services.eligibility import change_asset
 from events.services.hls import Status, enqueue, published
@@ -134,3 +135,17 @@ def test_limits_and_lost_version(package, monkeypatch):
     change_asset(asset.pk, captions_file="replacement.vtt")
     generate_hls(asset.pk, asset.media_version)
     assert HlsPackage.objects.get().status == Status.FAILED
+
+
+def test_publication_policy(package, django_capture_on_commit_callbacks):
+    """Publishing an eligible new event queues a package. Auditing historical events leaves them lazy."""
+
+    _, asset = package
+    with patch.object(generate_hls, "apply_async") as queued, django_capture_on_commit_callbacks(execute=True):
+        for historical in (True, False):
+            candidate = VideoAssetFactory(
+                event=EventFactory(publication_suppressed=historical), video_file=asset.video_file.name
+            )
+            change_asset(candidate.pk, playable_on_mobile=True)
+            assert not queued.called
+    queued.assert_called_once_with(args=[candidate.pk, candidate.media_version], queue="media")

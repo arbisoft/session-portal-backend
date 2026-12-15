@@ -13,7 +13,7 @@ import ffmpeg
 import webvtt
 
 from django.conf import settings
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils import timezone
 
 from events.grants import issue, safe_name
@@ -85,7 +85,10 @@ def enqueue(asset_id, version):
     advisory_lock("hls", "queue")
     active = HlsPackage.objects.filter(status__in=[Status.PENDING, Status.PROCESSING])
     expiry = timezone.now() - timedelta(seconds=settings.VIDEO_TRANSCODE_TIMEOUT_SECONDS + 3600)
-    active.filter(updated_at__lt=expiry).update(status=Status.FAILED)
+    active.filter(status=Status.PROCESSING, updated_at__lt=expiry).update(status=Status.FAILED)
+    # The waiting time can include every job ahead of this one.
+    queue_expiry = timezone.now() - timedelta(seconds=20 * (settings.VIDEO_TRANSCODE_TIMEOUT_SECONDS + 3600))
+    active.filter(status=Status.PENDING, updated_at__lt=queue_expiry).update(status=Status.FAILED)
     if active.count() >= 20:
         return
     package, created = HlsPackage.objects.select_for_update().get_or_create(
@@ -192,7 +195,7 @@ def package_files(asset, folder):
     video = next(item for item in metadata["streams"] if item["index"] == plan.video_index)
     duration = float(video.get("duration") or metadata["format"]["duration"])
     heights = [height for height in LADDER if height <= video["height"]]
-    if abs(duration - asset.duration) >= 1:
+    if int(duration) > asset.duration:
         raise ValueError("Source duration changed")
     if not heights:
         return {}
@@ -274,6 +277,8 @@ def build_package(video_asset_id, media_version):
         if root.resolve() != root:
             raise ValueError("Unsafe HLS root")
         root.mkdir(parents=True, exist_ok=True)
+        if not connection.in_atomic_block:
+            connection.close()
         with tempfile.TemporaryDirectory(dir=root) as work:
             folder = Path(work)
             inventory = package_files(asset, folder)

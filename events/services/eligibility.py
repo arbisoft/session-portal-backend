@@ -15,6 +15,12 @@ from events.services.licenses import revoke_licenses
 from events.slugs import writable
 
 
+def queue_current(event):
+    """Historical recordings remain lazy, including during normalization backfills."""
+    if not event.publication_suppressed and event.status == Event.EventStatus.PUBLISHED and hls_enabled():
+        transaction.on_commit(partial(published, event.pk), robust=True)
+
+
 def touch(event):
     """Advance the visibility epoch and enqueue only the first eligible publication."""
     event.visibility_version += 1
@@ -29,8 +35,7 @@ def touch(event):
         event.first_eligible_at = timezone.now()
         if not event.publication_suppressed:
             PublicationCandidate.objects.get_or_create(event=event)
-            if hls_enabled():
-                transaction.on_commit(partial(published, event.pk), robust=True)
+            queue_current(event)
     models.Model.save(event, update_fields=["visibility_version", "first_eligible_at", "modified"])
 
 
@@ -90,6 +95,8 @@ def change_asset(pk, *, expected=None, **changes):
         asset, update_fields={*changes, "modified", "association_id", "media_version", "playable_on_mobile"}
     )
     for event in events:
+        if event.first_eligible_at and event.pk == asset.event_id and (moved or changes.get("status") == "READY"):
+            queue_current(event)
         touch(event)
     return asset
 
